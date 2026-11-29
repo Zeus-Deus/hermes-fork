@@ -2998,6 +2998,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       waitingForAnswer: string
       finishedUnread: string
       backgroundRunning: string
+      activity: string
       draftSession: string
       statusWorking: string
       statusNeedsYou: string

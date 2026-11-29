@@ -3764,6 +3764,7 @@ export const deOverrides = {
       waitingForAnswer: 'Wartet auf Ihre Antwort',
       finishedUnread: 'Abgeschlossen – ungelesen',
       backgroundRunning: 'Hintergrundaufgabe läuft',
+      activity: 'Überwachung',
       draftSession: 'Entwurf – noch nichts gesendet',
       handoffOrigin: platform => `Übergeben von ${platform}`,
       ownedByProfile: profile => `Profil: ${profile}`,

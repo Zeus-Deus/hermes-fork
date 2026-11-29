@@ -28,6 +28,10 @@ export type StatusItemState = 'done' | 'failed' | 'running'
 export type StatusItemType = 'background' | 'goal' | 'subagent' | 'todo'
 
 export interface ComposerStatusItem {
+  /** background: the agent is still owed a notice from this process — it was
+   *  started with notify_on_complete, or with watch patterns that have not
+   *  matched yet. A silent server never sets it. */
+  awaitingNotification?: boolean
   /** background: non-zero exit shown inline when failed. */
   exitCode?: number
   /** subagent: active tool label shown on the right. */
@@ -56,6 +60,11 @@ export const $backgroundStatusBySession = atom<Record<string, ComposerStatusItem
 // live-work roster compares against. Local removals (dismiss, auto-clear) carry
 // the snapshot's stamp forward; they are not new backend data.
 const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
+
+/** A running process the agent is waiting to hear from, as opposed to one that
+ *  merely exists (a dev server). The sidebar's Monitoring indicator reads this. */
+export const isAwaitedBackgroundWork = (item: ComposerStatusItem): boolean =>
+  item.type === 'background' && item.state === 'running' && item.awaitingNotification === true
 
 // Stored session ids that have at least one RUNNING background process. The
 // sidebar row reads this for a hollow dot — distinct from the filled dot of an
@@ -202,6 +211,7 @@ const goalToItem = (goal: { detail?: string; status: GoalStatus; title: string }
 // and a fully-unchanged map keeps its previous reference so `computed` skips
 // the notify entirely ("preserve reference identity on no-ops").
 const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
+  a.awaitingNotification === b.awaitingNotification &&
   a.id === b.id &&
   a.type === b.type &&
   a.state === b.state &&
@@ -312,9 +322,12 @@ const writeBackground = (sid: string, items: ComposerStatusItem[], snapshotAt: n
 interface GatewayProcessEntry {
   command?: string
   exit_code?: number
+  notify_on_complete?: boolean
   output_tail?: string
   session_id?: string
   status?: string
+  watch_hit?: boolean
+  watch_patterns?: string[]
 }
 
 const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
@@ -322,6 +335,10 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
   const exitCode = typeof proc.exit_code === 'number' ? proc.exit_code : undefined
 
   return {
+    // The registry's own notification contract, never a guess from the command:
+    // armed to report on exit, or watching for a pattern it has not seen yet.
+    awaitingNotification:
+      proc.notify_on_complete === true || (!!proc.watch_patterns?.length && !proc.watch_hit) || undefined,
     exitCode,
     id: proc.session_id ?? '',
     output: proc.output_tail || undefined,
@@ -332,7 +349,11 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
 }
 
 const sameItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
-  a.state === b.state && a.title === b.title && a.output === b.output && a.exitCode === b.exitCode
+  a.awaitingNotification === b.awaitingNotification &&
+  a.state === b.state &&
+  a.title === b.title &&
+  a.output === b.output &&
+  a.exitCode === b.exitCode
 
 /**
  * Layout-stable sync of the registry snapshot into the store: existing rows

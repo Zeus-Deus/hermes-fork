@@ -37,9 +37,9 @@ import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
   $activeGatewayProfile,
+  activatePinnedNewChatProfile,
   captureNewChatSource,
   currentNewChatIntent,
-  ensureGatewayProfile,
   invalidateNewChatIntent,
   normalizeProfileKey,
   pinNewChatProfile
@@ -1259,7 +1259,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const commitPick = beginProfilePick()
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
-            await ensureGatewayProfile(key)
+            await activatePinnedNewChatProfile(key)
 
             if (intent !== currentNewChatIntent()) {
               return

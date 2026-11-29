@@ -172,9 +172,14 @@ class TestProviderModelsSWR:
         monkeypatch.setattr(mod, "_credential_fingerprint", lambda _: "fp")
         monkeypatch.setattr(mod, "_spawn_swr_refresh", lambda _: None)
         monkeypatch.setattr(mod, "provider_model_ids", lambda *a, **kw: [])
-        assert mod.cached_provider_model_ids("openai-codex", ttl_seconds=1, non_blocking=True) == (
-            row["models"] if expected else ["gpt-6-sol"])
-        assert mod.cached_provider_model_ids("openai-codex", force_refresh=True) == ["gpt-6-sol"]
+        def unverified(served):
+            if fallback:  # served as this version's offline defaults, still without gated models
+                return "gpt-6-sol" in served and not set(gated) & set(served)
+            return served == ["gpt-6-sol"]
+
+        served = mod.cached_provider_model_ids("openai-codex", ttl_seconds=1, non_blocking=True)
+        assert served == row["models"] if expected else unverified(served)
+        assert unverified(mod.cached_provider_model_ids("openai-codex", force_refresh=True))
 
     def test_force_refresh_bypasses_swr(self):
         import hermes_cli.models as mod

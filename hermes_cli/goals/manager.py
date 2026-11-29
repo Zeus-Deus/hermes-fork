@@ -1127,6 +1127,9 @@ BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
 NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
+# Desktop recognizes a crash pause by its reason, without a new status or snapshot field.
+INTERRUPTED_PAUSE_PREFIX = "interrupted: "
+INTERRUPTED_PAUSE_REASON = f"{INTERRUPTED_PAUSE_PREFIX}the app or its backend stopped before the turn could finish"
 BLOCKED_VERDICTS = frozenset({"blocked", "needs_user"})
 # Idle verify-turn delays after a needs-user pause and after each failed automatic check; past the
 # last, it holds. Surfaces without an idle tick count reply checks instead.
@@ -1224,7 +1227,7 @@ class GoalManager:
         if s.status == "paused":
             if self.awaiting_user():
                 return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
-            # Nothing else restarts this pause: name the way out ahead of the (often long,
+            # Name the explicit way out ahead of the (often long,
             # width-truncated) reason, or a judge pause reads as permanent.
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
             hint = (f"/goal continue for {s.max_turns} more turns"
@@ -1301,12 +1304,32 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
+    def is_interrupted(self) -> bool:
+        """True while the goal sits in the pause ``mark_interrupted`` left behind."""
+        s = self._state
+        return (s is not None and s.status == "paused"
+                and (s.paused_reason or "").startswith(INTERRUPTED_PAUSE_PREFIX))
+
+    def mark_interrupted(self) -> Optional[GoalState]:
+        """Park an ACTIVE goal whose turn died with its process and will not be re-run.
+
+        Left ``active`` it would be neither running nor resumable: nothing drives the loop and no
+        surface offers a resume for a goal that claims to be working. A goal parked on a live wait
+        barrier is left alone (it was not mid-work). Returns None when nothing was parked.
+        """
+        if not self.is_active() or self.is_waiting():
+            return None
+        return self.pause(reason=INTERRUPTED_PAUSE_REASON)
+
     def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None) -> Optional[GoalState]:
         """Reactivate the goal. A reset starts a fresh round of ``max_turns`` (the goal's own budget by default)."""
         if not self._state:
             return None
         if max_turns:
             self._state.max_turns = int(max_turns)
+        elif self.is_interrupted() and self._state.turns_used < self._state.max_turns:
+            # Keep any remaining turns. If exhausted, honor the caller's reset_budget.
+            reset_budget = False
         self._state.status = "active"
         self._state.paused_reason = None
         self._state.clear_wait()   # resuming starts fresh
@@ -1316,6 +1339,13 @@ class GoalManager:
             self._state.turns_used = 0
             self._state.round += 1
         return self._save()
+
+    def resume_for_user_input(self) -> bool:
+        """Only a crash pause resumes on input. Judge pauses keep their own rules."""
+        if not self.is_interrupted():
+            return False
+        self.resume(reset_budget=False)
+        return True
 
     def clear(self) -> None:
         if self._state is None:

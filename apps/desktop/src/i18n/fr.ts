@@ -4057,6 +4057,7 @@ export const frOverrides = {
       waitingForAnswer: 'En attente de votre réponse',
       finishedUnread: 'Terminée — non lue',
       backgroundRunning: 'Tâche en arrière-plan en cours',
+      activity: 'Surveillance',
       draftSession: 'Brouillon — aucun message envoyé',
       statusWorking: 'En cours',
       statusNeedsYou: 'Vous attend',

@@ -32,8 +32,10 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
+import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { formatDuration } from '@/lib/statusbar'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -69,8 +71,11 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const [newCriterionText, setNewCriterionText] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   const isBusy = Boolean(pendingAction)
+
+  useViewedInterval(() => setNowMs(Date.now()), 1_000, goal.created_at != null && goal.status !== 'done')
 
   const handleAction = useCallback(
     async (
@@ -152,14 +157,21 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const iconClass = GOAL_STATE_ICON_CLASS[displayState]
   const stateLabel = s[GOAL_STATE_LABEL_KEY[displayState]]
 
-  const headerLabel =
+  const turnsLabel =
     visibleState === 'done'
-      ? `${stateLabel} · ${ctrl.goalDoneTurns(goal.turns_used)}`
+      ? ctrl.goalDoneTurns(goal.turns_used)
       : goal.max_turns > 0
-        ? `${stateLabel} · ${ctrl.goalActiveTurns(goal.turns_used, goal.max_turns)}`
+        ? ctrl.goalActiveTurns(goal.turns_used, goal.max_turns)
         : goal.turns_used > 0
-          ? `${stateLabel} · ${ctrl.goalTurn(goal.turns_used)}`
-          : stateLabel
+          ? ctrl.goalTurn(goal.turns_used)
+          : ''
+
+  // The goal's age comes from the persisted snapshot, not from when this window
+  // happened to mount, so a restart resumes the same clock instead of zeroing it.
+  const startedAtMs = goal.created_at == null ? null : goal.created_at * 1_000
+  const elapsedLabel = startedAtMs == null ? '' : formatDuration(nowMs - startedAtMs)
+
+  const headerLabel = [stateLabel, turnsLabel, elapsedLabel].filter(Boolean).join(' · ')
 
   const confirmClearGoal = () => {
     setConfirmState({
@@ -270,39 +282,53 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
           <div data-slot="session-control-goal">
             <StatusSection
               accessory={
-                <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
-                  <span className="inline-flex">
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        aria-haspopup="menu"
-                        aria-label={ctrl.goalActions}
-                        className="size-6 rounded-md text-muted-foreground/70 hover:text-foreground/90"
-                        disabled={isBusy}
-                        onClick={event => {
-                          // Radix opens pointer interactions from pointerdown. Keyboard,
-                          // assistive-tech, and programmatic clicks have no pointer sequence.
-                          if (event.detail === 0) {
-                            setMenuOpen(true)
-                          }
-                        }}
-                        onKeyDown={e => {
-                          if (e.key === 'F10' && e.shiftKey) {
-                            e.preventDefault()
-                            setMenuOpen(true)
-                          }
-                        }}
-                        size="icon-xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <Codicon name="ellipsis" size="0.8rem" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                  </span>
-                  <DropdownMenuContent align="end" className="w-44">
-                    {renderMenuItems(false)}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <>
+                  {displayState === 'interrupted' && (
+                    <Button
+                      className="text-[0.7rem] text-ds-warning hover:text-ds-warning"
+                      disabled={isBusy}
+                      onClick={() => void handleAction('goal.resume')}
+                      size="micro"
+                      type="button"
+                      variant="text"
+                    >
+                      {ctrl.resumeGoal}
+                    </Button>
+                  )}
+                  <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
+                    <span className="inline-flex">
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          aria-haspopup="menu"
+                          aria-label={ctrl.goalActions}
+                          className="size-6 rounded-md text-muted-foreground/70 hover:text-foreground/90"
+                          disabled={isBusy}
+                          onClick={event => {
+                            // Radix opens pointer interactions from pointerdown. Keyboard,
+                            // assistive-tech, and programmatic clicks have no pointer sequence.
+                            if (event.detail === 0) {
+                              setMenuOpen(true)
+                            }
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'F10' && e.shiftKey) {
+                              e.preventDefault()
+                              setMenuOpen(true)
+                            }
+                          }}
+                          size="icon-xs"
+                          type="button"
+                          variant="ghost"
+                        >
+                          <Codicon name="ellipsis" size="0.8rem" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                    </span>
+                    <DropdownMenuContent align="end" className="w-44">
+                      {renderMenuItems(false)}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
               }
               icon={<Codicon className={iconClass} name="target" size="0.8rem" />}
               label={headerLabel}

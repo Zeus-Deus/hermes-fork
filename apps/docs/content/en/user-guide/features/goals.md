@@ -63,7 +63,7 @@ What you'll see:
 | `/goal show` | Print the active goal's completion contract. |
 | `/goal` or `/goal status` | Show the current goal, its status, and turns used. |
 | `/goal pause` | Stop the auto-continuation loop without clearing the goal. |
-| `/goal resume` | Resume the loop (resets the turn counter back to zero). |
+| `/goal resume` | Resume the loop. Resets the turn counter unless a crash interrupted a goal with turns left. |
 | `/goal clear` | Drop the goal entirely. |
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
@@ -227,7 +227,7 @@ Default is 20 continuation turns (`goals.max_turns` in `config.yaml`). When the 
 ⏸ Goal paused — 20/20 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
-`/goal resume` resets the counter to zero, so you can keep going in measured chunks.
+After a budget pause, `/goal resume` resets the counter to zero, so you can keep going in measured chunks.
 
 ### User messages always preempt
 
@@ -244,6 +244,14 @@ A continuation prompt is not a reply to the message that set the goal, so on pla
 ### Persistence
 
 Goal state lives in the session store's `state_meta` keyed by `goal:<session_id>`. That means `/resume` picks up right where you left off — set a goal, close your laptop, come back tomorrow, `/resume`, and the goal is still standing exactly as you left it (active, paused, or done).
+
+### After a crash or app restart
+
+When you reopen a Desktop session after the process running a goal dies, Hermes normally retries the interrupted turn within `desktop.auto_continue.freshness_minutes` (15 by default).
+
+If the turn is too old, auto-continue is disabled, or the retry limit (`desktop.auto_continue.max_attempts`) is reached, Hermes pauses the active goal with the reason `interrupted: …`. The Desktop card shows **Interrupted**. Click **Resume goal**, use `/goal resume`, or send a new message in that Desktop session. The agent continues from saved progress without replaying the interrupted turn. It keeps the completion contract, subgoals, quality gates and turns already spent. An explicit resume resets the counter only if no turns remain.
+
+This recovery does not change a goal already paused, waiting on you, or waiting on a live process or timer. A goal judged unachievable still requires `/goal resume` or a replacement goal.
 
 ### Prompt cache
 

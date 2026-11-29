@@ -776,6 +776,7 @@ class CLIAgentSetupMixin:
             # patch_stdout's StdoutProxy (#2262), holding lines while a response box streams so a
             # subagent/background completion notice never splits the reply mid-paragraph.
             self.agent._print_fn = self._worker_status_print  # ty: ignore[missing-attribute]
+            self.agent.text_block_callback = getattr(self, "_print_text_block", None)
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
             # Only the interactive client knows that -t was typed. A profile default,
             # a resumed chat or a finite query is not permission for a startup image.

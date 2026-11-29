@@ -244,6 +244,8 @@ class GatewayAgent:
         # Set by the CLI: prints a tool's ``inline_diff`` (``_print_inline_diff``), so a worker the CLI
         # stopped waiting for paints none.
         self.inline_diff_callback = None
+        # Set by the CLI: prints an in-between message as a glyph-led block (``_print_text_block``), gated the same way.
+        self.text_block_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
@@ -1236,7 +1238,14 @@ class GatewayAgent:
         if self.interim_assistant_callback is not None:
             self.interim_assistant_callback(text, already_streamed=received)
         elif not received and stripped:
-            self._emit_print(text)
+            from hermes_cli import cli_modern_layout as layout
+            if not layout._ACTIVE:
+                self._emit_print(text)
+            # The glyph layout: a ☤-led block, spaced off the tool rows around it.
+            elif self.text_block_callback is None:
+                layout.print_text_block(str(text), self._emit_print)
+            elif not self.suppress_status_output:
+                self.text_block_callback(str(text))
         turn.seen.add(stripped)  # shown: by its deltas, the callback, or the print above
 
     def _on_tool_generating(self, payload, stream_callback, starts):
@@ -1256,7 +1265,7 @@ class GatewayAgent:
         call_id = payload.get("tool_id") or payload.get("tool_call_id") or ""
         starts[call_id] = time.monotonic()
         from hermes_cli.gateway_tools import note_tool
-        note_tool(name, started=True)  # the live dock lists a delegation's children while it runs
+        note_tool(name, started=True, args=args)  # the live dock lists a delegation's children while it runs
         if self._usage_stale:
             # Main's counters move right after each API call, before its tools run (the spinner's
             # `↓ N tok` beside a tool or approval); the gateway's next session.usage frame comes only
@@ -1292,7 +1301,7 @@ class GatewayAgent:
         diff = payload.get("inline_diff")
         if isinstance(diff, str) and diff:
             if self.inline_diff_callback is not None:
-                self.inline_diff_callback(diff)
+                self.inline_diff_callback(name, diff)
             if name == "delegate_task" and self.tool_complete_callback is not None:
                 self.tool_complete_callback(call_id, name, args, result)
         elif self.tool_complete_callback is not None:

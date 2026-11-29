@@ -207,7 +207,7 @@ def test_a_delta_in_flight_when_the_cli_settles_finishes_inside_the_box_that_the
 
 def test_a_tool_generation_in_flight_when_the_cli_settles_still_closes_the_box(monkeypatch):
     """Greptile P2 (thread 5050179459): ``_on_tool_gen_start`` was admitted and the CLI seals the
-    worker before its nested ``_flush_stream``. That nested flush belongs to the admitted callback and
+    worker before its nested ``_flush_stream_segment``. That nested flush belongs to the admitted callback and
     must run: skipped, the callback still cleared ``_stream_box_opened`` and the owed settlement flush
     then saw no open box, so the reply never got its footer."""
     screen = []
@@ -216,14 +216,14 @@ def test_a_tool_generation_in_flight_when_the_cli_settles_still_closes_the_box(m
         monkeypatch, screen, opening="hello\n", paint=lambda paint: paint)
     try:
         wait_until(lambda: any("hello" in str(row) for row in screen), timeout=5, what="turn 1 never painted")
-        flush = cli._flush_stream
+        flush = cli._flush_stream_segment
 
-        def flush_after_the_seal():
+        def flush_after_the_seal(**kwargs):
             if threading.current_thread() is worker and not entered.is_set():
                 entered.set()
                 assert release.wait(5), "the test never released the worker"
-            flush()
-        monkeypatch.setattr(cli, "_flush_stream", flush_after_the_seal)
+            flush(**kwargs)
+        monkeypatch.setattr(cli, "_flush_stream_segment", flush_after_the_seal)
         client.frame("tool.generating", {"name": "write_file"}, into=agent.connection.events)
         assert entered.wait(5), "the worker never reached the nested flush"
         settled = threading.Thread(target=_abandon, args=(cli, agent, worker), daemon=True)
@@ -234,7 +234,8 @@ def test_a_tool_generation_in_flight_when_the_cli_settles_still_closes_the_box(m
         _expire(agent, worker, out)
         rows = [str(row).strip() for row in screen if str(row).strip()]
         assert sum("╭" in row for row in rows) == 1 and sum("╰" in row for row in rows) == 1, rows
-        assert [row[0] for row in rows[:3]] == ["╭", "h", "╰"], rows
+        # The reply frame spans the turn: the tool's "preparing" row prints inside it, above its one footer.
+        assert [row[0] for row in rows] == ["╭", "h", "┊", "╰"], rows
     finally:
         release.set()
         conn.close()

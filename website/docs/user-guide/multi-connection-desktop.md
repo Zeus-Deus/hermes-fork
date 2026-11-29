@@ -257,8 +257,11 @@ that live on one gateway.
   confirmation names the machine. Picking **This device** asks for
   confirmation only when Hermes is not installed on this computer yet.
 - A gateway the last enumeration could not reach keeps its squares, marked
-  with an amber dot on its glyph — a sleeping box is still yours. Two
-  registrations of one backend collapse to a single group. Past thirteen
+  with an amber dot on its glyph. When a remote gateway is primary and the
+  roster skips **This device**, its square has no amber dot: no connection
+  failed. Listing the fleet does not start a local gateway in this case;
+  Desktop can still connect to an installed local gateway at startup.
+  Two registrations of one backend collapse to a single group. Past thirteen
   squares across the fleet, the strip condenses into one menu sectioned by
   gateway.
 - The selected gateway survives a quit and relaunch only when **Settings →

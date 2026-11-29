@@ -95,7 +95,8 @@ export function buildRestGroups({
       connectionId: connection.id,
       kind: connection.kind,
       label: connection.label,
-      reachable: source?.reachable ?? true,
+      // Skipping the local probe on a remote primary is not a connection failure.
+      reachable: !source || source.reachable || (connection.kind === 'local' && source.error === 'connect-on-demand'),
       ...(source?.error && source.error !== 'connect-on-demand' ? { error: source.error } : {}),
       ...(source?.needsSignIn ? { needsSignIn: true } : {}),
       defaultAgent: toAgent(DEFAULT_PROFILE, defaultRow?.handle),

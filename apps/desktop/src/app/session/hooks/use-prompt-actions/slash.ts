@@ -36,9 +36,9 @@ import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
   $activeGatewayProfile,
+  activatePinnedNewChatProfile,
   captureNewChatSource,
   currentNewChatIntent,
-  ensureGatewayProfile,
   invalidateNewChatIntent,
   normalizeProfileKey,
   pinNewChatProfile
@@ -1064,9 +1064,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             applyReasoningSlashResult(result.value)
             // Typed while a reply streams: the owner applies the level from the next turn.
             renderSlashOutput(
-              result.status === 'deferred'
-                ? translateNow('shell.modelMenu.pickDeferred', value)
-                : `reasoning: ${value}`
+              result.status === 'deferred' ? translateNow('shell.modelMenu.pickDeferred', value) : `reasoning: ${value}`
             )
           } catch (err) {
             if (isMissingRpcMethod(err)) {
@@ -1229,7 +1227,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
-            await ensureGatewayProfile(key)
+            await activatePinnedNewChatProfile(key)
 
             if (intent !== currentNewChatIntent()) {
               return

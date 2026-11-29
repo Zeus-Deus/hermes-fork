@@ -29,6 +29,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { formatDuration } from '@/lib/statusbar'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -79,10 +80,12 @@ function goalHeader(goal: SessionControlGoal, sessionBusy: boolean, nowMs: numbe
           ? `${stateLabel} · ${ctrl.goalTurn(goal.turns_used)}`
           : stateLabel
 
-  const headerLabel =
+  const summary =
     dismissable && visibleState !== 'done' && idleMs !== null
       ? `${turnsLabel} · ${goalIdleLabel(idleMs, ctrl)}`
       : turnsLabel
+
+  const headerLabel = goal.created_at == null ? summary : `${summary} · ${formatDuration(nowMs - goal.created_at * 1_000)}`
 
   return { visibleState, dismissable, iconClass, headerLabel }
 }
@@ -154,10 +157,10 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const [editing, setEditing] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
-  // A goal can cross the stale line while the card sits open; a minute clock is plenty for it.
-  useViewedInterval(() => setNowMs(Date.now()), 60_000, goal.status !== 'done')
-
   const isBusy = Boolean(pendingAction)
+
+  // Keep the idle check even for snapshots without an elapsed-time clock.
+  useViewedInterval(() => setNowMs(Date.now()), goal.created_at == null ? 60_000 : 1_000, goal.status !== 'done')
 
   const handleAction = useCallback(
     async (

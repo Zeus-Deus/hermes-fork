@@ -3871,6 +3871,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       offDescription: string
       unread: string
       unreadDescription: string
+      sessionYolo: string
+      sessionYoloAriaLabel: (mode: string) => string
+      sessionYoloRow: string
+      sessionYoloDescription: string
     }
     statusbar: {
       unknown: string

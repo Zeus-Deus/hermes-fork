@@ -10,6 +10,7 @@ import {
   useRef
 } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
@@ -46,6 +47,7 @@ import { useTheme } from '@/themes'
 import { AttachmentList } from './attachments'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, QueuedEditBanner } from './chat-bar-parts'
+import { CodingWorkspaceControls } from './coding-workspace-controls'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
@@ -118,6 +120,7 @@ import {
   resolveExactLinkPaste,
   selectionLinkLabel
 } from './url-refs'
+import { useCodingWorkspace } from './use-coding-workspace'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 /** Grid areas for the menu / input / controls row: one row when roomy, input
@@ -247,6 +250,12 @@ export function ChatBar({
   // guide already hides; Simple mode hides it for the same reason, everywhere.
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const codingRowShown = !guidedChat && showsAdvancedChrome
+  // The main pane's new-chat draft can choose its project and checkout here. A
+  // tile always has a session already, and so does every opened chat.
+  const storedSessionId = useStore(useSessionView().$storedId)
+  const codingWorkspace = useCodingWorkspace(scope.target === 'main' && !sessionId && !storedSessionId)
+  const workspacePickerOffered = codingRowShown && codingWorkspace.available
+  const workspacePickerShown = codingRowShown && codingWorkspace.visible
 
   const composerTourMarker = useTourMarker('composer')
 
@@ -1148,6 +1157,7 @@ export function ChatBar({
       onPickFiles={onPickFiles}
       onPickFolders={onPickFolders}
       onPickImages={onPickImages}
+      onWorkInProject={workspacePickerOffered && !workspacePickerShown ? codingWorkspace.enable : undefined}
       state={state}
     />
   )
@@ -1465,7 +1475,17 @@ export function ChatBar({
                 ref={composerSurfaceRef}
               >
                 <div aria-hidden className={composerInputBacking} />
-                {codingRowShown && (
+                {/* A new-chat draft that chooses its workspace shows the pickers
+                    in the coding row's place; the row returns once the chat exists. */}
+                {workspacePickerShown && (
+                  <CodingWorkspaceControls
+                    defaultCheckout={codingWorkspace.defaultCheckout}
+                    draft={codingWorkspace.draft}
+                    onSelectFolder={path => void codingWorkspace.selectFolder(path)}
+                    targetPath={codingWorkspace.targetPath}
+                  />
+                )}
+                {codingRowShown && !workspacePickerShown && (
                   <StatusDrawerContent collapsed={statusDrawerCollapsed} id={codingDrawerId}>
                     <CodingStatusRow
                       onBranchOff={handleBranchOff}

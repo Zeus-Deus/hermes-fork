@@ -374,6 +374,7 @@ def _apply_model_switch(
         _emit("notification.show", sid, {
             "text": f"⚠ {notice}", "level": "warn", "kind": "ttl", "ttl_ms": 8000,
             "key": LARGE_MODEL_NOTICE_KEY, "id": LARGE_MODEL_NOTICE_KEY})
+    _clear_quota_resume(session)  # the chat moved to another model: a pending usage-limit resume is dropped
     return {
         "value": result.new_model, "warning": result.warning_message or "",
         "confirm_required": False,

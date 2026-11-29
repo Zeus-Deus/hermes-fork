@@ -13,6 +13,7 @@ import {
   isPaneVisible
 } from '@/components/pane-shell/tree/store'
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -72,10 +73,21 @@ const $showsPerProfileWorkspace = computed(
   }
 )
 
+export interface SessionYoloOptions {
+  /** Per-session approval bypass (`/yolo`, ⌘K "Toggle yolo") for the FOCUSED
+   *  chat. Independent of the profile-wide approval mode: the zap lights up
+   *  for either, so a bypass is never invisible in the status bar. */
+  active: boolean
+  onToggle: (enabled: boolean) => Promise<void> | void
+}
+
+const LIT_CLASS = 'bg-(--chrome-action-hover) text-foreground'
+
 export function useApprovalModeStatusbarItem(
   profile: string,
   requestGateway: ApprovalModeRequester,
   gatewayState: string,
+  sessionYolo?: SessionYoloOptions,
   // Identity of the route the profile is served on (the active socket): a
   // move between gateways that serve the same profile name re-reads the mode.
   routeIdentity?: unknown
@@ -85,6 +97,8 @@ export function useApprovalModeStatusbarItem(
   const modes = useStore($approvalModes)
   const mode = modes[profile.trim() || 'default'] ?? 'smart'
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
+  const yoloActive = sessionYolo?.active === true
+  const onToggleYolo = sessionYolo?.onToggle
 
   const labels = useMemo<Record<ApprovalMode, string>>(
     () => ({ manual: copy.manual, smart: copy.smart, off: copy.off }),
@@ -127,11 +141,24 @@ export function useApprovalModeStatusbarItem(
     }
   }
 
+  // Mode "off" already bypasses every chat, and session.info reports yolo=true
+  // for it, so the per-chat flag only means something (and is only shown)
+  // under manual/smart. Under "off" the pill and menu stay exactly the mode's.
+  const sessionBypass = mode !== 'off' && yoloActive
+  const bypass = mode === 'off' || sessionBypass
+  const label = sessionBypass ? copy.sessionYolo : labels[mode]
+  const title = sessionBypass ? copy.sessionYoloAriaLabel(labels[mode]) : copy.ariaLabel(labels[mode])
+
   return {
-    className: mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
-    icon: mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
+    className: bypass ? LIT_CLASS : undefined,
+    icon: bypass ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
     id: 'approval-mode',
-    label: labels[mode],
+    label,
+    // The pill is hideable from the bar's context menu, but a per-chat bypass
+    // IS status: dangerous commands run unasked in this chat only. Pin it on
+    // screen for as long as that holds so a toggled /yolo is never invisible.
+    // A profile whose mode is "off" keeps the user's own choice to hide it.
+    lockedVisible: sessionBypass,
     menuAlign: 'end',
     menuClassName: 'w-72 p-1',
     menuContent: (
@@ -153,9 +180,28 @@ export function useApprovalModeStatusbarItem(
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {sessionYolo && mode !== 'off' ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem
+              checked={yoloActive}
+              className="items-start gap-2"
+              onCheckedChange={checked => {
+                void Promise.resolve(onToggleYolo?.(checked === true)).catch(() => undefined)
+              }}
+            >
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs text-foreground">{copy.sessionYoloRow}</span>
+                <span className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">
+                  {copy.sessionYoloDescription}
+                </span>
+              </span>
+            </DropdownMenuCheckboxItem>
+          </>
+        ) : null}
       </>
     ),
-    title: copy.ariaLabel(labels[mode]),
+    title,
     variant: 'menu'
   }
 }

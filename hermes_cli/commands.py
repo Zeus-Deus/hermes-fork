@@ -196,8 +196,12 @@ COMMAND_REGISTRY: list[CommandDef] = [
                busy_policy="reject", busy_handler="codex-runtime"),
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]", argument_mode="options"),
+    # ``legend`` is the classic CLI's only (tui_gateway.command_discovery._CLASSIC_ONLY_ARGS).
     CommandDef("statusbar", "Toggle the context/model status bar", "Configuration",
-               cli_only=True, aliases=("sb",), desktop="terminal"),
+               cli_only=True, aliases=("sb",), desktop="terminal", subcommands=("legend",)),
+    CommandDef("mouse", "Toggle mouse clicks in the CLI (off keeps terminal text selection)",
+               "Configuration", cli_only=True, args_hint="[on|off|status]",
+               subcommands=("on", "off", "status"), desktop="terminal"),
     CommandDef("battery", "Toggle a color-coded battery indicator in the status bar",
                "Configuration", cli_only=True, args_hint="[on|off|status]",
                subcommands=("on", "off", "status")),

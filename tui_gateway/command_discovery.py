@@ -9,7 +9,12 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-_TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "commands", "approve", "deny"})
+# ``mouse``: the classic CLI's on/off toggle; the TUI's own /mouse (tracking presets) is in _TUI_EXTRA.
+_TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "commands", "approve", "deny", "mouse"})
+# Registry commands whose argument words only the classic CLI runs (``/mouse on|off|status``,
+# ``/statusbar legend``). Gateway clients run their own /mouse and /statusbar, so ``commands.catalog``
+# and ``complete.slash`` keep answering them exactly as before the classic CLI gained these words.
+_CLASSIC_ONLY_ARGS: frozenset[str] = frozenset({"/mouse", "/statusbar"})
 
 _TUI_EXTRA: list[tuple[str, str, str]] = [
     ("/density", "Toggle compact display mode", "TUI"),
@@ -242,7 +247,9 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None) -> d
             logger.debug("skill discovery failed", exc_info=True)
             warning = f"skill discovery unavailable: {e}"
     return {
-        "pairs": cat.pairs, "sub": {k: v[:] for k, v in module_loader("hermes_cli.commands").SUBCOMMANDS.items()},
+        "pairs": cat.pairs,
+        "sub": {k: v[:] for k, v in module_loader("hermes_cli.commands").SUBCOMMANDS.items()
+                if k not in _CLASSIC_ONLY_ARGS},
         "canon": cat.canon,
         "commands": cat.commands,
         "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
@@ -264,7 +271,8 @@ def slash_completions(text: str = "", scope=None) -> dict:
     with scope if scope is not None else contextlib.nullcontext():
         skill_commands, skill_bundles = dict(get_interactive_skill_commands()), dict(get_skill_bundles())
     completer = SlashCommandCompleter(
-        skill_commands_provider=lambda: skill_commands, skill_bundles_provider=lambda: skill_bundles)
+        skill_commands_provider=lambda: skill_commands, skill_bundles_provider=lambda: skill_bundles,
+        command_filter=lambda cmd: cmd != "/mouse")  # the TUI's own /mouse comes from _SLASH_EXTRAS
     # `kind` reaches the TUI as data (from the providers, not sniffed from ⚡/▣ glyphs):
     # skills/bundles are the only completions for an inline `/skill` typed mid-message.
     skill_names = {key.lstrip("/").lower() for key in (*skill_commands, *skill_bundles)}
@@ -279,6 +287,8 @@ def slash_completions(text: str = "", scope=None) -> dict:
                 "kind": "skill" if c.text.strip().lstrip("/").lower() in skill_names else "command"}
             for c in completer.get_completions(doc, None)]
     items = to_items(Document(text, len(text)))
+    if " " in text and text.split(" ", 1)[0].lower() in _CLASSIC_ONLY_ARGS:
+        items = []
     # Rank + bound while a `/token` is under the cursor (the one stage skills are
     # offered at); an argument stage (`/personality `) keeps its command's order.
     if text.rsplit(" ", 1)[-1].startswith("/"):

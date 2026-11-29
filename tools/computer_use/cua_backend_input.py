@@ -167,7 +167,8 @@ class _InputMixin:
         ignored = {"modifier"} if tool == "double_click" and not supports(tool, "button") else set()
         for name, value in wanted.items():
             if tool != "click" and (name in ignored or not supports(tool, name)):
-                return _refuse(tool, f"This driver's {tool} cannot use {name} {value!r}. No input was sent.")
+                code = {"code": "button_unsupported"} if (tool, name) == ("double_click", "button") else {}
+                return _refuse(tool, f"This driver's {tool} cannot use {name} {value!r}. No input was sent.", **code)
         args.update(wanted)
         return None
 

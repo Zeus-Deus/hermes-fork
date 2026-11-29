@@ -133,6 +133,7 @@ def build_models_payload(
     for_picker: bool = False, max_models: int | None = None, non_blocking_catalogs: bool = False,
     fast_custom_probe: bool | None = None, strip_aggregator_overlaps: bool = True,
     incomplete_catalogs: set[str] | None = None,
+    relay_daybreak: bool = False,
 ) -> dict:
     """Build the ``{providers, model, provider}`` shape every consumer needs. ``explicit_only`` keeps
     only providers the user explicitly configured — hides ambient/auto-seeded credentials from
@@ -198,7 +199,7 @@ def build_models_payload(
         except Exception:
             metadata_config = None
     if capabilities:
-        _apply_capabilities(rows, metadata_config=metadata_config)
+        _apply_capabilities(rows, metadata_config=metadata_config, relay_daybreak=relay_daybreak)
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
     _apply_row_aliases(rows)
@@ -265,7 +266,7 @@ def _strip_aggregator_overlaps(rows: list[dict]) -> None:
 
 def build_model_options_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
-    refresh: bool = False, picker_usage: bool = False,
+    refresh: bool = False, picker_usage: bool = False, relay_daybreak: bool = False,
 ) -> dict:
     """Shared API-server/dashboard/TUI payload. Normal open probes only the current custom provider so
     offline saved endpoints don't block the picker; explicit refresh probes all and busts the cache.
@@ -293,7 +294,7 @@ def build_model_options_payload(
         picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,
         capabilities=True, featured=True, for_picker=True, fast_custom_probe=False,
         refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
-        non_blocking_catalogs=not refresh,
+        non_blocking_catalogs=not refresh, relay_daybreak=relay_daybreak,
     )
     _apply_limits(payload["providers"])
     _apply_usage(payload["providers"], context=ctx)
@@ -732,14 +733,16 @@ def _picker_provider_facts(slug: str, config: dict | None):
         return None
 
 
-def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None) -> None:
+def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None, relay_daybreak: bool = False) -> None:
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
-    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
+    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then.
+    ``relay_daybreak`` marks Daybreak on an opted-in relay's rows: only the chat model menu sets it, so
+    settings editors never offer it there."""
     from agent.codex_service_tiers import (
-        daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
+        daybreak_models, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
@@ -776,7 +779,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         effort_entries = effort_entries_for(slug, row.get("api_url"))
         facts = _picker_provider_facts(slug, metadata_config)
         known_facts = {} if facts is None else {"facts": facts}
-        codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the two switches below
+        codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the window switch below
+        # A relay's opt-in is read from the payload's config snapshot, not config.yaml once per model.
+        daybreak = set() if _app_server else daybreak_models(
+            row.get("models") or [], provider=slug, base_url=row.get("api_url"), config=metadata_config,
+            relays=relay_daybreak)
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
@@ -793,7 +800,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             if fast and model_supports_ultrafast(model) and ultrafast_offered(
                     model, provider=slug, base_url=row.get("api_url")):
                 entry["ultrafast"] = True
-            if codex_row and not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
+            if model in daybreak:
                 entry["daybreak"] = True
             if codex_row and (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget

@@ -3760,6 +3760,7 @@ export const frOverrides = {
       waitingForAnswer: 'En attente de votre réponse',
       finishedUnread: 'Terminée — non lue',
       backgroundRunning: 'Tâche en arrière-plan en cours',
+      activity: 'Surveillance',
       draftSession: 'Brouillon — aucun message envoyé',
       handoffOrigin: platform => `Transférée depuis ${platform}`,
       ownedByProfile: profile => `Profil : ${profile}`,

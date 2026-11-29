@@ -2599,7 +2599,10 @@ export function closeSessionTile(storedSessionId: string) {
   saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId))
 
   // A settled session may never publish again, so the publish-time eviction
-  // in publishSessionState can't reach it — drop its cached state here. A
+  // in publishSessionState can't reach it — release its transcript here. It
+  // keeps the same cheap identity projection publish-time eviction keeps: a
+  // background process can outlive both the turn and the tile, and the sidebar
+  // maps it to its row through this entry. A
   // BUSY one stays: its turn keeps streaming in the background, the sidebar
   // dot reads it, and settle evicts it. ⌘⇧T reopen re-publishes from the
   // wiring cache (resumeTile's warm path), so nothing is lost.
@@ -2607,7 +2610,7 @@ export function closeSessionTile(storedSessionId: string) {
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
   if (runtimeId && state && evictable(runtimeId, state)) {
-    dropSessionState(runtimeId)
+    releaseSessionTranscript(runtimeId, state)
   }
 }
 

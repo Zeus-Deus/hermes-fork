@@ -3742,6 +3742,7 @@ export const esOverrides = {
       waitingForAnswer: 'Esperando tu respuesta',
       finishedUnread: 'Finalizada — sin leer',
       backgroundRunning: 'Tarea en segundo plano en ejecución',
+      activity: 'Supervisión',
       draftSession: 'Borrador — aún no se ha enviado nada',
       handoffOrigin: platform => `Transferido desde ${platform}`,
       ownedByProfile: profile => `Perfil: ${profile}`,

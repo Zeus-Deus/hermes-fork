@@ -194,10 +194,10 @@ export const $sessionDotStateById = computed(
 
     claim(background, 'background')
     // Async delegation: the parent turn has ended but its subagents are still
-    // running, so the session's work continues in child sessions. Same visual
-    // claim as background processes — and it yields to `working` below the
-    // moment the parent turn itself is live (synchronous orchestrator children).
-    claim(delegating, 'background')
+    // running, so the session's work continues in child sessions. Delegated
+    // agents are real work, not a process the session merely waits on, so they
+    // keep the working treatment and `background` stays for processes alone.
+    claim(delegating, 'working')
     // A queue paused behind a turn lost in a restart waits on the user's Discard, and a turn that
     // never finished must not read as finished-unread. A turn actually running speaks over it.
     claim(paused, 'needs-input')

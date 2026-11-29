@@ -2915,6 +2915,7 @@ export interface Translations extends NoticeTranslations {
       waitingForAnswer: string
       finishedUnread: string
       backgroundRunning: string
+      activity: string
       draftSession: string
       handoffOrigin: (platform: string) => string
       ownedByProfile: (profile: string) => string

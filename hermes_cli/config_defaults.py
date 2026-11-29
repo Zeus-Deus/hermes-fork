@@ -838,9 +838,8 @@ DEFAULT_CONFIG = {
         "program_status": True, "program_resume": True,  # OSC 7501 status & OSC 7577 resume reports
         # Stream reasoning live before the response; otherwise thinking models show a bare spinner.
         "show_reasoning": True,
-        # Post-response "Reasoning" recap collapses to 10 lines; true prints it all (live streaming
-        # is always full).
-        "reasoning_full": False,
+        "reasoning_full": False,  # true: post-response recap not clamped to 10 lines (live is full)
+        "cli_reasoning_style": "full",  # full box | collapsed ("✻ Thought for 8s · <heading>"; Ctrl+O)
         # Background self-improvement notices in chat: "off" (review still runs) | "on" (generic "💾
         # Memory updated") | "verbose" (content preview). Per-platform via
         # display.platforms.<platform>.memory_notifications.
@@ -862,6 +861,7 @@ DEFAULT_CONFIG = {
         "cli_rebuild_scrollback_on_redraw": False,
         "persist_prompts": True,  # one-line scrollback summary of resolved approval/clarify prompts
         "inline_diffs": True,     # inline diff previews for write_file/patch/skill_manage
+        "tool_output_preview": 3,  # CLI: dim result lines under each tool row (0 = off; verbose 4x)
         "inline_images": "auto",  # CLI/TUI transcript images (attachments, tool results): auto|kitty|iterm|unicode|off
         # Append a one-line advisory to the final response when a write_file/patch failed this turn
         # and was never superseded by a successful write to the same path (catches "half the

@@ -35,6 +35,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { formatDuration } from '@/lib/statusbar'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -84,10 +85,10 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const [menuOpen, setMenuOpen] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
-  // A goal can cross the stale line while the card sits open; a minute clock is plenty for it.
-  useViewedInterval(() => setNowMs(Date.now()), 60_000, goal.status !== 'done')
-
   const isBusy = Boolean(pendingAction)
+
+  // Keep the idle check even for snapshots without an elapsed-time clock.
+  useViewedInterval(() => setNowMs(Date.now()), goal.created_at == null ? 60_000 : 1_000, goal.status !== 'done')
 
   const handleAction = useCallback(
     async (
@@ -174,17 +175,20 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
 
   const turnsLabel =
     visibleState === 'done'
-      ? `${stateLabel} · ${ctrl.goalDoneTurns(goal.turns_used)}`
+      ? ctrl.goalDoneTurns(goal.turns_used)
       : goal.max_turns > 0
-        ? `${stateLabel} · ${ctrl.goalActiveTurns(goal.turns_used, goal.max_turns)}`
+        ? ctrl.goalActiveTurns(goal.turns_used, goal.max_turns)
         : goal.turns_used > 0
-          ? `${stateLabel} · ${ctrl.goalTurn(goal.turns_used)}`
-          : stateLabel
+          ? ctrl.goalTurn(goal.turns_used)
+          : ''
 
-  const headerLabel =
-    dismissable && visibleState !== 'done' && idleMs !== null
-      ? `${turnsLabel} · ${goalIdleLabel(idleMs, ctrl)}`
-      : turnsLabel
+  // The goal's age comes from the persisted snapshot, not from when this window
+  // happened to mount, so a restart resumes the same clock instead of zeroing it.
+  const startedAtMs = goal.created_at == null ? null : goal.created_at * 1_000
+  const elapsedLabel = startedAtMs == null ? '' : formatDuration(nowMs - startedAtMs)
+
+  const idleLabel = dismissable && visibleState !== 'done' && idleMs !== null ? goalIdleLabel(idleMs, ctrl) : ''
+  const headerLabel = [stateLabel, turnsLabel, idleLabel, elapsedLabel].filter(Boolean).join(' · ')
 
   const dismissGoal = () => void handleAction('goal.clear')
   const resumeLabel = goalResumeLabel(goal, ctrl)
@@ -327,6 +331,18 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
                         <Codicon name="close" size="0.8rem" />
                       </Button>
                     </Tip>
+                  )}
+                  {displayState === 'interrupted' && (
+                    <Button
+                      className="text-[0.7rem] text-ds-warning hover:text-ds-warning"
+                      disabled={isBusy}
+                      onClick={() => void handleAction('goal.resume')}
+                      size="micro"
+                      type="button"
+                      variant="text"
+                    >
+                      {ctrl.resumeGoal}
+                    </Button>
                   )}
                   <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
                     <span className="inline-flex">

@@ -49,6 +49,15 @@ export interface SessionControlGoal {
   created_at?: number
 }
 
+/** `paused_reason` prefix of a goal whose turn died with its process and was not
+ *  re-run (`hermes_cli/goals.py` `_INTERRUPTED_PAUSE_PREFIX`). On the wire it is
+ *  an ordinary pause; the prefix is what lets the card name it and offer the resume. */
+const GOAL_INTERRUPTED_REASON_PREFIX = 'interrupted: '
+
+export function isGoalInterrupted(goal: SessionControlGoal): boolean {
+  return goal.status === 'paused' && (goal.paused_reason ?? '').startsWith(GOAL_INTERRUPTED_REASON_PREFIX)
+}
+
 export interface SessionControlLoop {
   awaiting_response: boolean
   created_at: number

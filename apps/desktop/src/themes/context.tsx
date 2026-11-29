@@ -11,6 +11,7 @@
 
 import { ensureContrast, mix, parseColor } from '@hermes/shared/color'
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import {
   createContext,
   type ReactNode,
@@ -70,6 +71,11 @@ const PROFILE_MODES_KEY = 'hermes-desktop-profile-modes-v1'
 // Last active profile, recorded so the boot-time paint can pick that profile's
 // theme before the gateway reports which profile actually launched.
 const LAST_PROFILE_KEY = 'hermes-desktop-active-profile-v1'
+// Whether skin + mode follow the active profile (each profile and gateway keeps
+// its own look) or one shared appearance paints every profile. Shared routes
+// both prefs at the global slot — the one `default` already uses — so flipping
+// back to per-profile finds every profile's earlier assignment intact.
+const THEME_SCOPE_KEY = 'hermes-desktop-theme-scope-v1'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -93,6 +99,24 @@ const normalizeSkin = (name: string | null, portalShell = $portalShell.get()): s
  */
 const normalizeMode = (value: string | null): ThemeMode =>
   value === 'light' || value === 'dark' || value === 'system' ? value : 'system'
+
+// ─── Theme scope ─────────────────────────────────────────────────────────────
+export type ThemeScope = 'per-profile' | 'shared'
+
+const normalizeScope = (value: string | null): ThemeScope => (value === 'shared' ? 'shared' : 'per-profile')
+
+const readScope = () => (typeof window === 'undefined' ? 'per-profile' : normalizeScope(storedString(THEME_SCOPE_KEY)))
+
+/** Per-profile (default) or one shared look. Settings → Appearance owns the lever. */
+export const $themeScope = atom<ThemeScope>(readScope())
+
+/** Test-only: drop the in-memory scope so a cleared localStorage reads as fresh. */
+export function __resetThemeScope(): void {
+  $themeScope.set(readScope())
+}
+
+// Under `shared`, every profile reads and writes the global slot.
+const slotFor = (profile: string): string => ($themeScope.get() === 'shared' ? 'default' : profile)
 
 // ─── Per-profile appearance persistence ─────────────────────────────────────
 // Skin and mode are each stored per profile. "default" isn't a real profile —
@@ -124,7 +148,7 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
   const stored = (profile: string): string | null => {
     promoteUnanimousLegacy(record, legacy)
 
-    return storedStringRecord(record)[profile] ?? (storedString(legacy) || null)
+    return storedStringRecord(record)[slotFor(profile)] ?? (storedString(legacy) || null)
   }
 
   return {
@@ -132,14 +156,16 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
     stored,
     resolve: (profile: string): T => normalize(stored(profile)),
     assign: (profile: string, value: T, mirror = true): void => {
-      if (profile !== 'default') {
+      const slot = slotFor(profile)
+
+      if (slot !== 'default') {
         if (!mirror && storedString(legacy) === null) {
           // Don't let legacy migration promote a first, background install on the next read.
           persistString(legacy, '')
         }
-        persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+        persistStringRecord(record, { ...storedStringRecord(record), [slot]: value })
       }
-      if (profile === 'default' || mirror) {
+      if (slot === 'default' || mirror) {
         persistString(legacy, value)
       }
     }
@@ -148,6 +174,31 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
 
 export const skinPref = profilePref(PROFILE_SKINS_KEY, SKIN_KEY, normalizeSkin)
 export const modePref = profilePref(PROFILE_MODES_KEY, MODE_KEY, normalizeMode)
+
+/**
+ * Switch between per-profile and shared appearance. Going shared promotes the
+ * look you are on right now to the shared one (read through the live profile
+ * BEFORE the flip, written to the global slot after), so the window never
+ * changes under you. Going back to per-profile restores each profile's own
+ * assignment — nothing was overwritten.
+ */
+export function setThemeScope(scope: ThemeScope): void {
+  if (scope === $themeScope.get()) {
+    return
+  }
+
+  const live = $focusedWindowProfile.get()
+  const skin = skinPref.resolve(live)
+  const mode = modePref.resolve(live)
+
+  $themeScope.set(scope)
+  persistString(THEME_SCOPE_KEY, scope)
+
+  if (scope === 'shared') {
+    skinPref.assign(live, skin)
+    modePref.assign(live, mode)
+  }
+}
 
 // The bridge's local skin is only a fallback for the profile this window booted
 // into. A desktop-side pick remains the source of truth, and switching to a
@@ -176,7 +227,7 @@ export const committedTheme = (): DesktopTheme =>
   resolveTheme(normalizeSkin(storedSkin($focusedWindowProfile.get()))) ?? nousTheme
 
 /** Everything a peer window could change that this one has to repaint for. */
-const APPEARANCE_KEYS = new Set([SKIN_KEY, PROFILE_SKINS_KEY, MODE_KEY, PROFILE_MODES_KEY])
+const APPEARANCE_KEYS = new Set([SKIN_KEY, PROFILE_SKINS_KEY, MODE_KEY, PROFILE_MODES_KEY, THEME_SCOPE_KEY])
 
 const rememberActiveProfileKey = (profile: string) => persistString(LAST_PROFILE_KEY, profile)
 
@@ -594,8 +645,9 @@ const ThemeContext = createContext<ThemeContextValue>({
   clearThemePreview: () => {}
 })
 
-const readAppearance = (profile: string) => ({
+const readAppearance = (profile: string, scope = $themeScope.get()) => ({
   profile,
+  scope,
   themeName: typeof window === 'undefined' ? null : skinPref.stored(profile),
   mode: typeof window === 'undefined' ? ('system' as const) : modePref.resolve(profile)
 })
@@ -604,6 +656,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // Keep the boot paint until connected, then follow chat focus even if the gateway stays put.
   const focusedProfile = useStore($focusedWindowProfile)
   const profileKey = useStore($connection) ? focusedProfile : BOOT_PROFILE_KEY
+  const themeScope = useStore($themeScope)
 
   // Built-ins + user-installed + registry-contributed themes. Reactive so an
   // import or a plugin registration shows up live in the palette, settings
@@ -632,11 +685,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [portalShell, userThemes, backendThemes, contributedThemes]
   )
 
-  const [appearance, setAppearanceState] = useState(() => readAppearance(profileKey))
+  const [appearance, setAppearanceState] = useState(() => readAppearance(profileKey, themeScope))
   // Focus also swaps the backend palette and stylesheet. Resolve the incoming pick
   // in the same render so we never commit the outgoing skin with the new CSS.
-  if (appearance.profile !== profileKey) {
-    setAppearanceState(readAppearance(profileKey))
+  // A scope flip re-reads the pick the same way.
+  if (appearance.profile !== profileKey || appearance.scope !== themeScope) {
+    setAppearanceState(readAppearance(profileKey, themeScope))
   }
   const { themeName, mode } = appearance
 
@@ -652,6 +706,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const onStorage = (event: StorageEvent) => {
       if (event.key && !APPEARANCE_KEYS.has(event.key)) {
         return
+      }
+
+      // A null key is a wholesale clear, which takes the scope with it.
+      if (!event.key || event.key === THEME_SCOPE_KEY) {
+        $themeScope.set(readScope())
       }
 
       setAppearanceState(readAppearance($focusedWindowProfile.get()))
@@ -732,7 +791,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const commitTheme = useCallback((name: string, profile: string) => {
     const next = normalizeSkin(name)
-    const focused = profile === $focusedWindowProfile.get()
+    // Under a shared theme every profile is the one on screen.
+    const focused = slotFor(profile) === slotFor($focusedWindowProfile.get())
     recordFeatureUse('skins')
     skinPref.assign(profile, next, focused)
     if (focused) {

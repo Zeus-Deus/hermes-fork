@@ -4352,6 +4352,7 @@ export const deOverrides = {
     goalBlocked: 'Ziel blockiert',
     goalNeedsYou: 'Ziel wartet auf dich',
     goalDone: 'Ziel erledigt',
+    goalInterrupted: 'Unterbrochen',
     goalPaused: 'Ziel pausiert',
     goalWaiting: 'Ziel wartet',
     subagents: count => `${count} Subagent${count === 1 ? '' : 'en'}`,

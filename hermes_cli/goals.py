@@ -50,6 +50,14 @@ DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
 # distinguishable from user/budget/judge-failure pauses that share ``status="paused"``.
 _BLOCKED_PAUSE_PREFIX = "judged unachievable: "
 
+# ``paused_reason`` of a goal whose turn died with its process (app quit, crash, reboot) and was
+# not re-run. Deliberately an ordinary pause, not a new status or field: every reader of a goal row
+# and every client already handles ``paused`` and offers its resume. The prefix is what tells this
+# pause apart: nobody chose it, so resuming keeps the turns already spent and a user message picks
+# the goal back up (``GoalManager.resume`` / ``resume_for_user_input``).
+_INTERRUPTED_PAUSE_PREFIX = "interrupted: "
+INTERRUPTED_PAUSE_REASON = f"{_INTERRUPTED_PAUSE_PREFIX}the app or its backend stopped before the turn could finish"
+
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
 # failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
 # on concrete evidence instead of a vibe check.
@@ -1188,9 +1196,30 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
+    def is_interrupted(self) -> bool:
+        """True while the goal sits in the pause ``mark_interrupted`` left behind."""
+        s = self._state
+        return (s is not None and s.status == "paused"
+                and (s.paused_reason or "").startswith(_INTERRUPTED_PAUSE_PREFIX))
+
+    def mark_interrupted(self) -> Optional[GoalState]:
+        """Park an ACTIVE goal whose turn died with its process and will not be re-run.
+
+        Left ``active`` it would be neither running nor resumable: nothing drives the loop and no
+        surface offers a resume for a goal that claims to be working. A goal parked on a live wait
+        barrier is left alone (it was not mid-work). Returns None when nothing was parked.
+        """
+        if not self.is_active() or self.is_waiting():
+            return None
+        return self.pause(reason=INTERRUPTED_PAUSE_REASON)
+
     def resume(self, *, reset_budget: bool = True) -> Optional[GoalState]:
         if not self._state:
             return None
+        # An interruption is not a pause anyone chose and no turn completed since: the goal picks up
+        # with the turns it had already spent. An exhausted budget still resets, or it could not run.
+        if self.is_interrupted() and self._state.turns_used < self._state.max_turns:
+            reset_budget = False
         self._state.status = "active"
         self._state.paused_reason = None
         self._state.clear_wait()   # resuming starts fresh
@@ -1203,14 +1232,18 @@ class GoalManager:
         arrived. BLOCKED means "the next step needs user input" (#100954), and that message
         IS the input — leaving the goal paused makes the user's answer run as a plain prompt
         with no judge and no continuation, while the card keeps saying "Goal paused" until
-        they discover /goal resume. Only the judge's BLOCKED pause qualifies: an explicit
+        they discover /goal resume. Only the judge's BLOCKED pause and a crash interruption
+        (``mark_interrupted``) qualify: an explicit
         /goal pause, Ctrl+C, an exhausted budget or a broken judge stay paused because the
         user must consciously choose to spend more turns there. Budget is kept, not reset
         (this is the same goal continuing). Returns True when the goal was reactivated."""
         s = self._state
-        if s is None or s.status != "paused" or s.last_verdict != "blocked":
+        if s is None or s.status != "paused":
             return False
-        if not (s.paused_reason or "").startswith(_BLOCKED_PAUSE_PREFIX):
+        blocked = s.last_verdict == "blocked" and (s.paused_reason or "").startswith(_BLOCKED_PAUSE_PREFIX)
+        # A crash-interrupted goal was active when its turn died, and an active goal has always been
+        # carried on by the next user message; the interruption pause must not take that away.
+        if not (blocked or self.is_interrupted()):
             return False
         self.resume(reset_budget=False)
         return True

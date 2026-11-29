@@ -55,6 +55,22 @@ def _auto_continue_note(prompt: str) -> str:
             f"finish the task. The interrupted request was:]\n\n{prompt}")
 
 
+def _park_interrupted_goal(sid: str, session: dict, session_key: str) -> None:
+    """The dead turn will not be re-run. If it was driving an active /goal, park the goal as an
+    interruption pause so every client shows a goal it can resume instead of one that claims to be
+    working. The resume may have been answered already (deferred hydration), so publish the change."""
+    from hermes_cli.goals import GoalManager
+    try:
+        with _session_profile_runtime_scope(session):
+            parked = GoalManager(session_id=session_key).mark_interrupted() is not None
+    except Exception:
+        logger.debug("could not park the interrupted goal of %s", session_key, exc_info=True)
+        return
+    if parked:
+        logger.info("goal of session %s parked as interrupted: its turn died and was not auto-continued", session_key)
+        _publish_session_control_snapshot(sid, session, only_if_present=True)
+
+
 def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> dict | None:
     """Kick off a continuation turn for a crash-interrupted session (session.resume cold paths). Returns a descriptor
     for the resume payload when scheduled, else None. The turn runs on a background thread after the deferred agent
@@ -81,6 +97,8 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
     age = time.time() - marker["started_at"]
     if not enabled or age > freshness_secs or marker["attempts"] >= max_attempts:
         clear_turn_marker(home, session_key)  # stale/disabled/crash-looping: a manual message continues
+        if writer_state != "alive":  # this process wrote it and lives: no proof the turn died
+            _park_interrupted_goal(sid, session, session_key)
         return None
     if session.get("_auto_continue_scheduled"):
         return None

@@ -364,6 +364,28 @@ export interface Translations extends NoticeTranslations {
     continue: string
     importError: string
   }
+  codingWorkspace: {
+    project: string
+    workIn: string
+    noProject: string
+    newWorktree: string
+    existingWorktree: string
+    currentCheckout: string
+    projectFolder: string
+    searchProjects: string
+    noProjects: string
+    browse: string
+    base: string
+    detached: string
+    dirtyNotCopied: string
+    shared: string
+    preparing: string
+    workInProject: string
+    selectCheckout: string
+    folderFailed: string
+    showControls: string
+    showControlsDescription: string
+  }
   common: {
     apply: string
     back: string

@@ -31,7 +31,8 @@ export function ContextMenu({
   onPasteClipboardImage,
   onPickFiles,
   onPickFolders,
-  onPickImages
+  onPickImages,
+  onWorkInProject
 }: ContextMenuProps) {
   const { t } = useI18n()
   const c = t.composer
@@ -89,6 +90,12 @@ export function ContextMenu({
           </ContextMenuItem>
 
           <DropdownMenuSeparator />
+
+          {onWorkInProject && (
+            <ContextMenuItem icon={FolderOpen} onSelect={onWorkInProject}>
+              {t.codingWorkspace.workInProject}
+            </ContextMenuItem>
+          )}
 
           <ContextMenuItem icon={MessageSquareText} onSelect={() => setSnippetsOpen(true)}>
             {c.promptSnippets}
@@ -191,6 +198,8 @@ interface ContextMenuProps {
   onPickFiles?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
+  /** Show the project/checkout pickers on this new-chat draft; absent when it cannot choose one. */
+  onWorkInProject?: () => void
   state: ChatBarState
 }
 

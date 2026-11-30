@@ -746,6 +746,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
+    from agent.codex_service_tiers import custom_route_tiers
+    from hermes_cli.config_providers import remember_route_lookups
 
     effort_entries_for = _effort_entries_reader(metadata_config)
 
@@ -767,6 +769,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     _app_server = isinstance(_model_cfg, dict) and str(
         _model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
 
+    speed_config = remember_route_lookups(metadata_config)  # a custom route's entries, read once per row too
     for row in rows:
         slug = row.get("slug") or ""
         if slug == "moa":
@@ -794,11 +797,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 except Exception:
                     reasoning = True
 
-            fast = resolve_fast_mode_overrides(
-                model, provider=slug, base_url=row.get("api_url")) is not None
+            route = {"provider": slug, "base_url": row.get("api_url"), "config": speed_config}
+            fast = resolve_fast_mode_overrides(model, **route) is not None
             entry: dict[str, Any] = {"fast": fast, "reasoning": reasoning}
-            if fast and model_supports_ultrafast(model) and ultrafast_offered(
-                    model, provider=slug, base_url=row.get("api_url")):
+            if fast and (model_supports_ultrafast(model) or custom_route_tiers(model, **route) is not None) \
+                    and ultrafast_offered(model, **route):
                 entry["ultrafast"] = True
             if model in daybreak:
                 entry["daybreak"] = True

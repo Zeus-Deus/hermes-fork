@@ -73,6 +73,9 @@ on_lab "cd $LAB/slot$SLOT_N/src && git checkout --quiet --force --detach $sha &&
 
 echo "rt: slot$SLOT_N @ ${sha:0:10}" >&2
 script="[ -f /home/lab/.lab-env ] && . /home/lab/.lab-env; cd /work; $*"
+# A reboot of the lab host stops the slots: start this one again if needed.
+wake="[ \"\$(podman inspect -f '{{.State.Running}}' hfl-slot$SLOT_N 2>/dev/null)\" = true ] || podman start hfl-slot$SLOT_N >/dev/null"
+if [ "$HOST" = local ]; then bash -c "$wake"; else ssh -o BatchMode=yes "$HOST" "$wake"; fi
 runner="podman exec -i -w /work hfl-slot$SLOT_N timeout -k 15 $TIMEOUT bash -s"
 if [ "$HOST" = local ]; then printf '%s\n' "$script" | $runner
 else printf '%s\n' "$script" | ssh -o BatchMode=yes "$HOST" "$runner"; fi

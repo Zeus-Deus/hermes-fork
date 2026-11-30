@@ -72,7 +72,9 @@ for n in $(seq 1 "$SLOTS"); do
   fi
   if ! podman container exists "hfl-slot$n"; then
     echo "== slot$n: container"
-    podman run -d --name "hfl-slot$n" --userns=keep-id --cpus "$CPUS" --memory "$MEMORY" \
+    # --init: PID 1 must reap exited children; with `sleep infinity` zombies pile up and keep their
+    # kernel session keyrings, until the per-user key quota (200) makes every `podman exec` fail.
+    podman run -d --init --name "hfl-slot$n" --userns=keep-id --cpus "$CPUS" --memory "$MEMORY" \
       --pids-limit 8192 \
       -v "$slot/src:/work" -v "$slot/home:/home/lab" -v "$LAB/mirror.git:$LAB/mirror.git:ro" \
       -e HOME=/home/lab -e LAB_SLOT="$n" -w /work "$IMAGE" sleep infinity >/dev/null

@@ -1,0 +1,9 @@
+# Throwaway image for the rehearsal: a plain Debian with what the official installer needs
+# when it cannot use sudo, plus a system python3 for the fake model and the state capture
+# (Hermes brings its own pinned Python, Node and uv into the container's HOME).
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl git xz-utils unzip bzip2 procps libatomic1 \
+      python3 python3-yaml \
+    && rm -rf /var/lib/apt/lists/*
+ENV LANG=C.UTF-8

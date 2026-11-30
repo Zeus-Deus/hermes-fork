@@ -1,0 +1,41 @@
+# hq configuration. Machine-specific values (lab host, extra forbidden strings) go in local.toml,
+# which is not tracked.
+
+upstream = "NousResearch/hermes-agent"   # the official repository
+dist = "Zeus-Deus/hermes-fork"           # where builds are published (tags + GitHub releases)
+
+[identity]                               # committer of every patch commit and tag
+name = "Zeus-Deus"
+email = "github.commits@widow.cc"
+
+[hygiene]
+# Regexes that must not match a commit message or the release notes, and literal strings that
+# must not appear in a message or in added lines. This machine's own lists (home paths, user and
+# host names, unwanted trailers) go in local.toml so they are not published here.
+attribution = []
+forbidden = []
+
+[gates]
+# Rule 1: what a build stores must be readable by the official release it is based on.
+# Each regex captures one value that must be identical in the base and in the queue.
+constants = [
+  { name = "config version", file = "hermes_cli/config_defaults.py", regex = '"_config_version":\s*(\d+)' },
+  { name = "state.db schema version", file = "persistence/sqlite/_schema_ddl.py", regex = '^SCHEMA_VERSION\s*=\s*(\d+)' },
+  { name = "Desktop/backend contract", file = "tui_gateway/server.py", regex = '^DESKTOP_BACKEND_CONTRACT\s*=\s*(\d+)' },
+]
+# No patch may touch these: schema and migrations (official must read what a build stores), and
+# upstream's contributor bookkeeping (a patch carries no personal mapping into a public build).
+frozen = [
+  "persistence/sqlite/_schema_ddl.py",
+  "persistence/sqlite/_schema.py",
+  "hermes_cli/config_migrations*.py",
+  "contributors/*",
+]
+# Touching these prints a note: read the change against both rules by hand.
+watched = [
+  "hermes_state*.py", "persistence/*", "gateway/session.py", "gateway/session_persistence.py",
+  "hermes_cli/update_*.py", "hermes_cli/source_*.py", "hermes_cli/config_defaults.py", "cli-config.yaml.example",
+  "scripts/install.sh", "tui_gateway/contracts/*", "apps/shared/src/gateway-contract*",
+]
+# Rule 2: the wire contract stock clients were built against may only grow.
+contract = "apps/shared/src/gateway-contract.openrpc.json"

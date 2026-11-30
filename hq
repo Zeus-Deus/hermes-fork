@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""hq: keep a release-based Hermes build = the official stable release + a short queue of patches.
+
+  hq status              what is in the queue (offline)
+  hq doctor [--main]     read-only health check: new official release? sources moved or closed?
+                         would the queue still apply? ends with what needs attention
+  hq add <src>...        add a patch: an upstream PR number, owner:branch, or --commit <rev>
+  hq remove <name> --reason "..."
+  hq sync [<tag>]        replay the queue onto the newest official release
+  hq test [--full]       gates + the patches' tests in the lab, with and without the patches
+  hq release             publish the tested queue as the next build (staged; safe to rerun)
+  hq rehearse [<tag>]    install/update/back-to-official drill in throwaway containers
+
+Exit codes: 0 ok · 1 environment · 2 a patch does not apply (fix in the queue worktree, rerun)
+· 3 a decision is needed · 4 tests fail · 5 a gate refuses. A stopped command continues when it
+is run again; --abort discards it. Nothing is public before `hq release`.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hqlib import lab, ops, publish  # noqa: E402
+from hqlib import queue as q  # noqa: E402
+from hqlib.core import QUEUE, Stop, clone_git, load_config, main_guard, queue_git, read_json, run, say, version_key  # noqa: E402
+
+
+def cmd_status(cfg, args) -> None:
+    git = queue_git(cfg)
+    base, patches = q.load(git, "HEAD")
+    published = publish.latest_local_build(clone_git(cfg))
+    say(f"Hermes {base[1:]} + {len(patches)} patches" + (f"   (last published build: {published})" if published else ""))
+    if (busy := ops.describe_op(cfg)):
+        say(f"⚠ {busy}")
+    say()
+    for line in q.format_list(git, patches, stat=not args.short):
+        say(line)
+    removed = read_json(ops.removed_file(cfg), [])
+    if removed:
+        say("\nRemoved earlier:")
+        for item in removed[-10:]:
+            say(f"  {item['date']}  {item['slug']}: {item['reason']}")
+    problems = q.shape_problems(git, cfg, base, "HEAD", patches)
+    if problems:
+        say("\nNeeds fixing:\n  " + "\n  ".join(problems))
+
+
+def dry_replay(git, target: str, patches: list[q.Patch]) -> dict[str, tuple[str, list[str]]]:
+    """Would each patch still apply on `target`, in order? Computed in memory; nothing is checked out."""
+    result, cur = {}, git("rev-parse", f"{target}^{{commit}}")
+    for patch in patches:
+        proc = git.proc("merge-tree", "--write-tree", "--name-only", "--no-messages",
+                        f"--merge-base={patch.sha}~1", cur, patch.sha, check=False)
+        lines = proc.stdout.strip().splitlines()
+        if proc.returncode == 0 and lines:
+            if lines[0] == git("rev-parse", f"{cur}^{{tree}}"):
+                result[patch.slug] = ("empty", [])
+            else:
+                result[patch.slug] = ("clean", [])
+                cur = git("commit-tree", lines[0], "-p", cur, "-m", patch.slug)
+        else:
+            result[patch.slug] = ("conflict", lines[1:])
+    return result
+
+
+def source_state(cfg, clone, source: str) -> str:
+    """What happened to a patch's source since it was taken."""
+    label, _, taken = source.rpartition(" ")
+    if label.startswith("#"):
+        info = run(["gh", "api", f"repos/{cfg.upstream}/pulls/{label[1:]}",
+                    "--jq", "[.state, (.merged|tostring), .head.sha] | @tsv"], check=False)
+        if info.returncode != 0:
+            return "could not ask GitHub"
+        state, merged, head = info.stdout.strip().split("\t")
+        text = "merged upstream" if merged == "true" else "closed without merge" if state == "closed" else "open"
+    elif ":" in label:
+        owner, _, branch = label.partition(":")
+        owner, _, repo = owner.partition("/")
+        remote = f"https://github.com/{owner}/{repo or cfg.upstream.split('/')[1]}.git"
+        out = clone("ls-remote", remote, f"refs/heads/{branch}", check=False)
+        head, text = (out.split()[0], "branch") if out else ("", "branch deleted")
+    else:
+        return "local commit"
+    if head and taken and head != taken:
+        text += ", has newer commits"
+    return text
+
+
+def cmd_doctor(cfg, args) -> None:
+    git = queue_git(cfg)
+    clone = clone_git(cfg)
+    ops.fetch_upstream(clone)
+    base, patches = q.load(git, QUEUE)
+    newest = ops.newest_official(clone)
+    target = "refs/remotes/origin/main" if args.main else newest
+    attention = []
+    say(f"Queue: Hermes {base[1:]} + {len(patches)} patches.  Newest official release: {newest}.")
+    if version_key(newest) > version_key(base):
+        attention.append(f"official {newest} is out: run `hq sync`")
+    replay = dry_replay(clone, target, patches) if (args.main or newest != base) else {}
+    if replay:
+        say(f"Dry run of the queue on {'upstream main' if args.main else newest}:")
+    for patch in patches:
+        states = [source_state(cfg, clone, s) for s in patch.sources]
+        line = f"  {patch.slug:<40} {'; '.join(states)}"
+        outcome, files = replay.get(patch.slug, ("", []))
+        if outcome:
+            line += f" · {outcome}" + (f" in {', '.join(files[:3])}{'…' if len(files) > 3 else ''}" if files else "")
+        say(line)
+        if outcome == "conflict" and not args.main:
+            attention.append(f"{patch.slug} will conflict on {newest} ({len(files)} files)")
+        if outcome == "empty":
+            attention.append(f"{patch.slug} looks fully included in {'upstream main' if args.main else newest}")
+        if any("merged" in s or "closed" in s for s in states):
+            attention.append(f"{patch.slug}: its PR is {states[0]}; it stays until an official RELEASE has the fix "
+                             "(`hq test` on the next release shows it)")
+        if any("newer commits" in s for s in states):
+            attention.append(f"{patch.slug}: the source has newer commits (to take them: remove, then add again)")
+        if patch.test != "red":
+            attention.append(f"{patch.slug}: no retirement test ({patch.test_reason or 'undeclared'}); check by hand on each release")
+    problems = q.shape_problems(git, cfg, base, QUEUE, patches)
+    attention += problems
+    if (busy := ops.describe_op(cfg)):
+        attention.append(busy)
+    if attention:
+        say("\nNeeds attention:")
+        for item in attention:
+            say(f"  - {item}")
+        say('\nPaste to an agent: "Use the hermes-fork skill. hq doctor reports the items above; handle them."')
+    else:
+        say("\nNothing needs attention.")
+
+
+def cmd_add(cfg, args) -> None:
+    ops.add(cfg, args.source, name=args.name, base=args.base, no_test=args.no_test, commit=args.commit, abort=args.abort)
+
+
+def cmd_remove(cfg, args) -> None:
+    ops.remove(cfg, args.name, args.reason)
+
+
+def cmd_sync(cfg, args) -> None:
+    ops.sync(cfg, args.tag, args.abort)
+
+
+def cmd_test(cfg, args) -> None:
+    ops.require_idle(cfg)
+    git = queue_git(cfg)
+    if git("status", "--porcelain"):
+        raise Stop(f"the queue worktree has uncommitted changes: {cfg.worktree}")
+    lab.test(cfg, git, args.full)
+
+
+def cmd_release(cfg, args) -> None:
+    ops.require_idle(cfg)
+    publish.release(cfg, queue_git(cfg), resume_only=args.status, abandon=args.abandon)
+
+
+def cmd_rehearse(cfg, args) -> None:
+    publish.rehearse(cfg, args.tag, stage=args.stage)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="hq", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("status"); p.add_argument("--short", action="store_true"); p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("doctor"); p.add_argument("--main", action="store_true", help="dry-run against upstream main (early warning)")
+    p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("add")
+    p.add_argument("source", nargs="*", help="upstream PR number, owner:branch, or with --commit a local commit")
+    p.add_argument("--name", help="patch name (lowercase-with-dashes)")
+    p.add_argument("--base", help="the source's own change starts after this commit (for a source stacked on another)")
+    p.add_argument("--commit", action="store_true", help="the sources are finished commits (hand ports): cherry-pick them")
+    p.add_argument("--no-test", metavar="WHY", help="this patch has no test that fails without it; say why")
+    p.add_argument("--abort", action="store_true")
+    p.set_defaults(fn=cmd_add)
+    p = sub.add_parser("remove"); p.add_argument("name"); p.add_argument("--reason", required=True); p.set_defaults(fn=cmd_remove)
+    p = sub.add_parser("sync"); p.add_argument("tag", nargs="?"); p.add_argument("--abort", action="store_true"); p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("test"); p.add_argument("--full", action="store_true"); p.set_defaults(fn=cmd_test)
+    p = sub.add_parser("release"); p.add_argument("--status", action="store_true", help="show an unfinished release, do nothing")
+    p.add_argument("--abandon", action="store_true", help="give up an unfinished release; its number is not reused")
+    p.set_defaults(fn=cmd_release)
+    p = sub.add_parser("rehearse"); p.add_argument("tag", nargs="?")
+    p.add_argument("--stage", choices=["candidate", "published"], default="published"); p.set_defaults(fn=cmd_rehearse)
+    args = parser.parse_args()
+    cfg = load_config()
+    main_guard(lambda: args.fn(cfg, args))
+
+
+if __name__ == "__main__":
+    main()

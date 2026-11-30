@@ -1,0 +1,7 @@
+# The rehearsal image plus the throwaway CA of one lifecycle run (run.sh builds it per run and
+# removes it afterwards). Only containers started from this image trust that CA, so only they
+# accept the simulated github.com, api.github.com and raw.githubusercontent.com (fakegh.py).
+ARG BASE
+FROM $BASE
+COPY ca.crt /usr/local/share/ca-certificates/hermes-fork-rehearsal-ca.crt
+RUN update-ca-certificates >/dev/null 2>&1 && grep -q "$(sed -n 2p /usr/local/share/ca-certificates/hermes-fork-rehearsal-ca.crt)" /etc/ssl/certs/ca-certificates.crt

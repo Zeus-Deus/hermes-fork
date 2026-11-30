@@ -30,6 +30,10 @@ frozen = [
   "persistence/sqlite/_schema.py",
   "hermes_cli/config_migrations*.py",
   "contributors/*",
+  # The updater: devices on a build must update exactly like official. This also makes the update
+  # check cache (source-checks/) the official code's output, which the rehearsal therefore ignores.
+  "hermes_cli/source_check.py", "hermes_cli/source_releases.py", "hermes_cli/source_stamp.py",
+  "hermes_cli/update_*.py", "hermes_cli/version_info.py", "scripts/install.sh", "scripts/desktop-update/*",
 ]
 # Touching these prints a note: read the change against both rules by hand.
 watched = [

@@ -219,7 +219,11 @@ def sent(args) -> int:
 # Never walked: code, toolchains and package stores (re-creatable, and not what a build "writes").
 PRUNE_PATHS = {".hermes/hermes-agent", ".hermes/tools", ".hermes/installs", ".hermes/node", ".cache", ".local/share",
                "rehearsal", "work"}
-PRUNE_NAMES = {"node_modules", ".git", "__pycache__", "site-packages"}
+PRUNE_NAMES = {"node_modules", ".git", "__pycache__", "site-packages",
+               # The update check's cache: written by the official updater (which no patch may
+               # touch, see `frozen` in config.toml) and shaped by the feed's state at that moment
+               # (a candidate has no published release yet), not by the build.
+               "source-checks"}
 PRUNE_UNDER_CACHE = {"uv", "pnpm", "partials", "scratch"}
 # Liveness markers of a running process, not state.
 RUNTIME = re.compile(r"(\.pid|\.lock|\.sock|-shm|-wal|\.heartbeat|\.tmp|heartbeat|ticker_last_success)$")

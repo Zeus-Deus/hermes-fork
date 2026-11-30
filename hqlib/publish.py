@@ -107,8 +107,10 @@ def landing_readme(cfg: Config, git: Git, base: str) -> str:
 
 def gh(*args, check=True) -> str:
     proc = run(["gh", *args], check=False)
-    if check and proc.returncode != 0:
-        raise Stop(f"gh {' '.join(args[:4])}… failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
+    if proc.returncode != 0:
+        if check:
+            raise Stop(f"gh {' '.join(args[:4])}… failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
+        return ""  # a failed lookup is "not there", never its error body
     return proc.stdout.strip()
 
 
@@ -204,6 +206,8 @@ def release(cfg: Config, git: Git, resume_only: bool = False, abandon: bool = Fa
         if not gh("api", f"repos/{cfg.dist}/releases/tags/{tag}", "--jq", ".tag_name", check=False):
             run(["gh", "release", "create", tag, "--repo", cfg.dist, "--verify-tag", "--prerelease",
                  "--title", state["title"], "--notes-file", "-"], stdin=state["notes"])
+        if gh("api", f"repos/{cfg.dist}/releases/tags/{tag}", "--jq", ".prerelease", check=False) != "true":
+            raise Stop(f"the GitHub release {tag} does not exist as a prerelease after creating it", EXIT_GATE)
         advance("prerelease")
         say(f"  {tag} is on GitHub as a prerelease. No device sees it yet.")
     if not stage("rehearsed"):

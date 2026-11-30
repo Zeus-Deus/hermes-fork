@@ -531,6 +531,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     an opted-in relay's rows: only the chat model menu sets it, so settings editors never offer it there."""
     from agent.codex_service_tiers import daybreak_models, ultrafast_offered
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+    from agent.codex_service_tiers import custom_route_tiers
 
     try:
         from agent.models_dev import get_model_capabilities
@@ -560,11 +561,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 except Exception:
                     reasoning = True
 
-            fast = resolve_fast_mode_overrides(
-                model, provider=slug, base_url=row.get("api_url")) is not None
+            route = {"provider": slug, "base_url": row.get("api_url"), "config": metadata_config}
+            fast = resolve_fast_mode_overrides(model, **route) is not None
             entry: dict[str, Any] = {"fast": fast, "reasoning": reasoning}
-            if fast and model_supports_ultrafast(model) and ultrafast_offered(
-                    model, provider=slug, base_url=row.get("api_url")):
+            if fast and (model_supports_ultrafast(model) or custom_route_tiers(model, **route) is not None) \
+                    and ultrafast_offered(model, **route):
                 entry["ultrafast"] = True
             if model in daybreak:
                 entry["daybreak"] = True

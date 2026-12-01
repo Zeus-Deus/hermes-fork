@@ -5,32 +5,54 @@ container (own HOME, own toolchain) and runs there. What is tested is the commit
 """
 from __future__ import annotations
 
-import json
 import os
-import re
+import shlex
 import tempfile
+import time
 
-from . import queue as q
+from . import evidence, queue as q
 from .core import EXIT_DECIDE, EXIT_GATE, EXIT_TESTS, ROOT, Config, Git, Stop, run, say, write_json
 
-PY_BUCKET = re.compile(r"^=== \d+ files? (.*) ===$")
-PY_FILE = re.compile(r"^  (\S+\.py)\b")
-ASSERTION_BUCKETS = ("with test failures", "with pytest ERRORs")
+# Keep the real summary and the *entire* final table. A tail can lose its first
+# bucket (or the summary) and turn an incomplete baseline into a release waiver.
+PY_REPORT = r"""awk '
+{diag[NR%12]=$0}
+!summary && /^\[[ 0-9.]+% .*\] (✓|✗) / {finished++}
+/^=== Summary:/ && !summary {summary=$0}
+/^=== Failure output ===$/ {dump=1}
+dump && /^--- .*\.py ---$/ {n=0; table=0}
+dump && /^=== [0-9]+ files? / {table=1}
+table {rows[++n]=$0}
+END {if (!summary) for(i=NR>12 ? NR-11 : 1;i<=NR;i++) print diag[i%12] > "/dev/stderr";
+     print summary; for(i=1;i<=n;i++) print rows[i]; print "HQ_COMPLETED", finished+0}'"""
 
 
 def tested_file(cfg: Config):
     return cfg.work / "tested.json"
 
 
-def rt(cfg: Config, commit: str, command: str, timeout: int = 3600) -> tuple[int, str]:
+def lab_process(cfg: Config, commit: str, command: str, timeout: int, kind='', fresh=False):
     if not cfg.lab_host:
         raise Stop('no lab configured: set lab_host in local.toml ("local", or an ssh target) and run '
                    "lab/setup-lab.sh there once")
     env = {**os.environ, "HERMES_FORK_LAB_HOST": cfg.lab_host}
-    proc = run([ROOT / "lab" / "rt", "--worktree", cfg.clone, "--commit", commit, "--timeout", timeout, "--", command],
-               check=False, env=env)
+    extra = ["--evidence", cfg.work / "suite-cache", kind] if kind else []
+    start = time.monotonic()
+    proc = run([ROOT / "lab" / "rt", "--worktree", cfg.clone, "--commit", commit, "--timeout", timeout,
+                *extra, *(["--fresh"] if fresh else []), "--", command], check=False, env=env)
+    if kind:
+        for line in proc.stderr.splitlines():
+            if line.startswith("hq evidence:") and line not in (evidence.HIT, "hq evidence: executed"):
+                say(f"  {line}")
+        hit = evidence.HIT in proc.stderr.splitlines()
+        say(f"  {kind} {commit[:10]}: {'cache hit' if hit else 'executed'} ({time.monotonic() - start:.1f}s)")
     if proc.returncode == 125:
         raise Stop(f"the lab could not check out {commit[:10]}: {proc.stderr.strip()[-300:]}")
+    return proc
+
+
+def rt(cfg: Config, commit: str, command: str, timeout: int = 3600) -> tuple[int, str]:
+    proc = lab_process(cfg, commit, command, timeout)
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -48,47 +70,54 @@ def overlay(git: Git, base: str, tip: str, files: list[str]) -> str:
     return git("commit-tree", tree, "-p", f"{base}^{{commit}}", "-m", "tests of the queue on the bare base")
 
 
+def python_result(cfg, commit, files, *, suite=False, fresh=False):
+    command = ("unset HERMES_TEST_PATHS HERMES_TEST_SLICE; "
+               f"scripts/run_tests.sh -q -p no:cacheprovider {shlex.join(files)} 2>&1 | {PY_REPORT}; "
+               'rc=("${PIPESTATUS[@]}"); (( rc[1] == 0 )) || exit 2; exit "${rc[0]}"')
+    proc = lab_process(cfg, commit, command, 14400 if suite else 3600, "python" if suite else "", fresh)
+    try:
+        failed = evidence.failures(proc.returncode, proc.stdout, suite=suite)
+    except ValueError as error:
+        raise Stop(f"inconclusive Python run at {commit[:10]}: {error}\n{proc.stdout[-1500:]}\n{proc.stderr[-500:]}") from error
+    return failed, proc
+
+
 def py_run(cfg: Config, commit: str, files: list[str]) -> tuple[dict[str, str], str]:
-    """Run Python test files. Returns {failing file: "assert" | "collect"} and the output tail."""
     if not files:
         return {}, ""
-    rc, out = rt(cfg, commit, "scripts/run_tests.sh " + " ".join(files) + " -q -p no:cacheprovider 2>&1 | tail -400; "
-                              "exit ${PIPESTATUS[0]}")
-    failing, bucket = {}, ""
-    for line in out.splitlines():
-        if (header := PY_BUCKET.match(line)):
-            bucket = header[1]
-        elif bucket and (name := PY_FILE.match(line)):
-            failing[name[1]] = "assert" if bucket.startswith(ASSERTION_BUCKETS) else "collect"
-    if rc != 0 and not failing:   # the runner itself failed: nothing can be concluded per file
-        raise Stop("the Python test run failed without a per-file result:\n" + "\n".join(out.splitlines()[-25:]))
-    return failing, "\n".join(out.splitlines()[-60:])
+    failed, proc = python_result(cfg, commit, files)
+    return failed, proc.stdout[-2000:]
 
 
-def js_run(cfg: Config, commit: str, root: str, files: list[str]) -> tuple[dict[str, str], str]:
-    """Run vitest files of one workspace. Same return shape as py_run, paths repo-relative."""
-    prepare = "pnpm run build:ink >/dev/null 2>&1; " if root == "ui-tui" else ""
-    command = (f"cd {root} && {prepare}pnpm exec vitest run {' '.join(files)} --reporter=json "
-               "--outputFile=/tmp/hq-vitest.json >/tmp/hq-vitest.log 2>&1; rc=$?; "
-               "echo HQ_JSON_BEGIN; cat /tmp/hq-vitest.json 2>/dev/null; echo; echo HQ_JSON_END; "
-               "tail -40 /tmp/hq-vitest.log; exit $rc")
-    rc, out = rt(cfg, commit, command)
-    report = re.search(r"HQ_JSON_BEGIN\n(.*?)\nHQ_JSON_END", out, re.S)
+# Reduce vitest's large JSON inside the slot. A stale report or a process error is not
+# evidence that a root was already red on the base.
+JS_REPORT = """import json, sys
+with open(sys.argv[1]) as f:
+    report = json.load(f)
+rows = report['testResults']
+if not rows or type(report['success']) is not bool or (report['success'] and not report['numPassedTests']):
+    sys.exit('empty or invalid vitest report')
+failed = {}
+for row in rows:
+    if row['status'] not in ('passed', 'pending', 'skipped'):
+        failed[row['name']] = 'assert' if any(a['status'] == 'failed' for a in row['assertionResults']) else 'collect'
+print(json.dumps([len(rows), report['success'], failed]))"""
+
+
+def js_run(cfg: Config, commit: str, root: str, files: list[str], *, suite=False, fresh=False) -> tuple[dict[str, str], str]:
+    prepare = "pnpm run build:ink >&2 || exit 2; " if root == "ui-tui" else ""
+    command = (f"cd {shlex.quote(root)} || exit 2; {prepare}" +
+               "d=$(mktemp -d) || exit 2; trap 'rm -rf \"$d\"' EXIT; "
+               f"pnpm exec vitest run {shlex.join(files)} --no-cache --reporter=json "
+               '--outputFile="$d/report" >"$d/log" 2>&1; rc=$?; '
+               f'python3 -I -c {shlex.quote(JS_REPORT)} "$d/report" || {{ tail -40 "$d/log" >&2; exit 2; }}; '
+               'exit "$rc"')
+    proc = lab_process(cfg, commit, command, 7200 if suite else 3600, "vitest" if suite else "", fresh)
     try:
-        results = json.loads(report[1])["testResults"] if report and report[1].strip() else None
-    except (json.JSONDecodeError, KeyError):
-        results = None
-    if results is None:
-        if rc == 0:
-            return {}, ""
-        raise Stop(f"vitest in {root} failed without a report:\n" + "\n".join(out.splitlines()[-25:]))
-    failing = {}
-    for item in results:
-        if item.get("status") != "passed":
-            rel = item["name"].split(f"/{root}/", 1)[-1]
-            asserted = any(a.get("status") == "failed" for a in item.get("assertionResults", []))
-            failing[f"{root}/{rel}"] = "assert" if asserted else "collect"
-    return failing, "\n".join(out.split("HQ_JSON_END")[-1].splitlines()[-40:])
+        failed = evidence.js_failures(proc.returncode, proc.stdout)
+    except (ValueError, TypeError) as error:
+        raise Stop(f"inconclusive vitest run in {root}: {error}\n{proc.stderr[-1500:]}") from error
+    return {f"{root}/{name.split('/' + root + '/', 1)[-1]}": kind for name, kind in failed.items()}, proc.stderr[-1500:]
 
 
 def run_all(cfg: Config, commit: str, files: list[str]) -> tuple[dict[str, str], str]:
@@ -115,9 +144,17 @@ def local_checks(git: Git, cfg: Config, base: str, tip: str, queue: list[q.Patch
     return notes
 
 
-def test(cfg: Config, git: Git, full: bool) -> None:
+def gate_identity(cfg: Config) -> str:
+    files = [*sorted((ROOT / 'hqlib').glob('*.py')), ROOT / 'lab/rt', ROOT / 'lab/fingerprint.py']
+    return evidence.digest([cfg.lab_host, *(p.read_text() for p in files)])
+
+
+def test(cfg: Config, git: Git, full: bool, quick=False) -> None:
+    tested_file(cfg).unlink(missing_ok=True)
+    gate = gate_identity(cfg)
     tip = git("rev-parse", "HEAD")
     base, queue = q.load(git, tip)
+    base_sha = git("rev-parse", f"{base}^{{commit}}")
     if not queue:
         raise Stop("the queue is empty: nothing to test")
     notes = local_checks(git, cfg, base, tip, queue)
@@ -138,8 +175,8 @@ def test(cfg: Config, git: Git, full: bool) -> None:
     ts_roots = sorted({r for f in files for r in q.JS_ROOTS[:3] if f.startswith(r + "/") and f.endswith((".ts", ".tsx", ".mts"))})
     type_fail = []
     for root in ts_roots:
-        pre = "pnpm run build:ink >/dev/null 2>&1; " if root == "ui-tui" else ""
-        rc, out = rt(cfg, tip, f"cd {root} && {pre}pnpm run typecheck 2>&1 | tail -40; exit ${{PIPESTATUS[0]}}")
+        pre = "pnpm run build:ink >/dev/null 2>&1 || exit 2; " if root == "ui-tui" else ""
+        rc, out = rt(cfg, tip, f"cd {root} || exit 2; {pre}pnpm run typecheck 2>&1 | tail -40; exit ${{PIPESTATUS[0]}}")
         if rc != 0:
             type_fail.append(f"typecheck of {root} fails:\n" + "\n".join(out.splitlines()[-20:]))
 
@@ -181,38 +218,35 @@ def test(cfg: Config, git: Git, full: bool) -> None:
                    "  or the patch's tests never showed the bug (change its trailer to `Fork-Test: none | <why>`).",
                    EXIT_DECIDE)
 
-    if full:
-        _full(cfg, base, tip)
-    write_json(tested_file(cfg), {"tip": tip, "base": base, "full": full, "patches": len(queue)})
+    if quick:
+        say("✓ Patch tests pass. Run `hq test` for a release gate.")
+        return
+    _full(cfg, base_sha, tip, fresh=full)
+    if gate != gate_identity(cfg) or base_sha != git("rev-parse", f"{base}^{{commit}}"):
+        raise Stop("the gate or the official base changed while testing; rerun `hq test`", EXIT_GATE)
+    write_json(tested_file(cfg), {"tip": tip, "base": base, "base_sha": base_sha, "full": True,
+                                  "gate": gate, "patches": len(queue)})
     say(f"✓ Tests pass with the patches; every patch with tests is shown to be needed on {base}.")
     say("Next: `hq release`.")
 
 
-def _full(cfg: Config, base: str, tip: str) -> None:
-    """Whole suites on the tip and on the bare base; only failures the base does not have count."""
-    say("→ Full suites on the queue and on the bare release (this takes a while)…")
-    results = {}
-    for name, commit in (("queue", tip), ("base", f"{base}^{{commit}}")):
-        rc, out = rt(cfg, commit, "scripts/run_tests.sh -q -p no:cacheprovider 2>&1 | tail -300; exit ${PIPESTATUS[0]}",
-                     timeout=4 * 3600)
-        failing, bucket = set(), ""
-        for line in out.splitlines():
-            if (header := PY_BUCKET.match(line)):
-                bucket = header[1]
-            elif bucket and (name_ := PY_FILE.match(line)):
-                failing.add(name_[1])
-        if rc != 0 and not failing:
-            raise Stop(f"the full Python run on the {name} failed without a per-file result:\n"
-                       + "\n".join(out.splitlines()[-25:]))
-        results[name] = failing
-    new = sorted(results["queue"] - results["base"])
-    say(f"  Python: {len(results['queue'])} failing files with the patches, {len(results['base'])} on the bare release.")
-    # A file that fails only under full-suite load (wall-clock asserts, timeouts) is re-run alone on the
-    # queue twice; it counts as a patch failure only if it fails there too.
+def _full(cfg: Config, base: str, tip: str, fresh: bool) -> None:
+    say("→ Comparing the full suites on the queue and the bare release…")
+    queue_fail, _ = python_result(cfg, tip, [], suite=True, fresh=fresh)
+    base_fail = {}
+    if queue_fail or fresh:
+        base_fail, proc = python_result(cfg, base, [], suite=True, fresh=fresh)
+        common = sorted(queue_fail.keys() & base_fail.keys())
+        if common and evidence.HIT in proc.stderr.splitlines():
+            # A historical flaky base failure is not a permanent exemption. Only
+            # waive it if the untouched base still fails in this file today.
+            still_failing, _ = py_run(cfg, base, common)
+            base_fail = {f: base_fail[f] for f in common if still_failing.get(f) == base_fail[f]}
+    new = sorted(f for f, kind in queue_fail.items() if base_fail.get(f) != kind)
+    say(f"  Python: {len(queue_fail)} failing files with the patches, {len(new)} not explained by the base.")
     confirmed = []
     for file in new:
-        alone = [rt(cfg, tip, f"scripts/run_tests.sh -q -p no:cacheprovider {file} >/dev/null 2>&1", timeout=1800)[0]
-                 for _ in range(2)]
+        alone = [py_run(cfg, tip, [file])[0] for _ in range(2)]
         if any(alone):
             confirmed.append(file)
         else:
@@ -220,10 +254,10 @@ def _full(cfg: Config, base: str, tip: str) -> None:
     if confirmed:
         raise Stop("files that fail only with the patches:\n  " + "\n  ".join(confirmed), EXIT_TESTS)
     for root in ("apps/desktop", "ui-tui", "web"):
-        pre = "pnpm run build:ink >/dev/null 2>&1; " if root == "ui-tui" else ""
-        rc, out = rt(cfg, tip, f"cd {root} && {pre}pnpm exec vitest run 2>&1 | tail -60; exit ${{PIPESTATUS[0]}}", timeout=7200)
-        if rc != 0:
-            rc_base, _ = rt(cfg, f"{base}^{{commit}}", f"cd {root} && {pre}pnpm exec vitest run >/dev/null 2>&1", timeout=7200)
-            if rc_base == 0:
-                raise Stop(f"the {root} suite fails only with the patches:\n" + "\n".join(out.splitlines()[-40:]), EXIT_TESTS)
-            say(f"  {root}: fails on the bare release too (not caused by the patches).")
+        say(f"→ Full vitest: {root}")
+        failed, _ = js_run(cfg, tip, root, [], suite=True, fresh=fresh)
+        if failed:
+            baseline, _ = js_run(cfg, base, root, [], suite=True, fresh=fresh)
+            new = sorted(f for f, kind in failed.items() if baseline.get(f) != kind)
+            if new:
+                raise Stop(f"{root} files failing only with the patches:\n  " + "\n  ".join(new), EXIT_TESTS)

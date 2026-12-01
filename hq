@@ -7,7 +7,7 @@
   hq add <src>...        add a patch: an upstream PR number, owner:branch, or --commit <rev>
   hq remove <name> --reason "..."
   hq sync [<tag>]        replay the queue onto the newest official release
-  hq test [--full]       gates + the patches' tests in the lab, with and without the patches
+  hq test [--full|--quick]  release gate with exact-suite reuse; --full refreshes, --quick is patch tests only
   hq release             publish the tested queue as the next build (staged; safe to rerun)
   hq rehearse [<tag>]    install/update/back-to-official drill in throwaway containers
 
@@ -150,7 +150,7 @@ def cmd_test(cfg, args) -> None:
     git = queue_git(cfg)
     if git("status", "--porcelain"):
         raise Stop(f"the queue worktree has uncommitted changes: {cfg.worktree}")
-    lab.test(cfg, git, args.full)
+    lab.test(cfg, git, args.full, quick=args.quick)
 
 
 def cmd_release(cfg, args) -> None:
@@ -178,7 +178,10 @@ def main() -> None:
     p.set_defaults(fn=cmd_add)
     p = sub.add_parser("remove"); p.add_argument("name"); p.add_argument("--reason", required=True); p.set_defaults(fn=cmd_remove)
     p = sub.add_parser("sync"); p.add_argument("tag", nargs="?"); p.add_argument("--abort", action="store_true"); p.set_defaults(fn=cmd_sync)
-    p = sub.add_parser("test"); p.add_argument("--full", action="store_true"); p.set_defaults(fn=cmd_test)
+    p = sub.add_parser("test"); p.set_defaults(fn=cmd_test)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true", help="repeat full suites without reading cached results")
+    mode.add_argument("--quick", action="store_true", help="only patch tests; does not authorize release")
     p = sub.add_parser("release"); p.add_argument("--status", action="store_true", help="show an unfinished release, do nothing")
     p.add_argument("--abandon", action="store_true", help="give up an unfinished release; its number is not reused")
     p.set_defaults(fn=cmd_release)

@@ -22,10 +22,15 @@ SLOT=""
 TIMEOUT=3600
 WT=""
 REV=""
+EVIDENCE=""
+KIND=""
+FRESH=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --slot) SLOT="$2"; shift 2 ;;
+    --evidence) EVIDENCE="$2"; KIND="$3"; shift 3 ;;
+    --fresh) FRESH=1; shift ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --worktree) WT="$2"; shift 2 ;;
     --commit) REV="$2"; shift 2 ;;
@@ -72,10 +77,16 @@ on_lab "cd $LAB/slot$SLOT_N/src && git checkout --quiet --force --detach $sha &&
   || { echo "rt: could not check out the snapshot in slot$SLOT_N" >&2; exit 125; }
 
 echo "rt: slot$SLOT_N @ ${sha:0:10}" >&2
-script="[ -f /home/lab/.lab-env ] && . /home/lab/.lab-env; cd /work; $*"
+script='[ -f "$HOME/.lab-env" ] && . "$HOME/.lab-env"; cd /work || exit 125'
+script+=$'\n'"$*"
 # A reboot of the lab host stops the slots: start this one again if needed.
 wake="[ \"\$(podman inspect -f '{{.State.Running}}' hfl-slot$SLOT_N 2>/dev/null)\" = true ] || podman start hfl-slot$SLOT_N >/dev/null"
 if [ "$HOST" = local ]; then bash -c "$wake"; else ssh -o BatchMode=yes "$HOST" "$wake"; fi
+if [ -n "$EVIDENCE" ]; then
+  printf '%s\n' "$script" | python3 "$(dirname "$0")/../hqlib/evidence.py" \
+    "$EVIDENCE" "$KIND" "$FRESH" "$sha" "$HOST" "$SLOT_N" "$TIMEOUT"
+  exit
+fi
 runner="podman exec -i -w /work hfl-slot$SLOT_N timeout -k 15 $TIMEOUT bash -s"
 if [ "$HOST" = local ]; then printf '%s\n' "$script" | $runner
 else printf '%s\n' "$script" | ssh -o BatchMode=yes "$HOST" "$runner"; fi

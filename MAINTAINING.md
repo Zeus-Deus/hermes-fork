@@ -18,7 +18,9 @@ hq add me:my-branch    add a branch from a fork
 hq add --commit REV    add a finished commit (a hand port)
 hq remove NAME --reason "official 0.23.6 has it"
 hq sync                replay the queue onto the newest official release
-hq test [--full]       checks + the patches' tests in the lab, with and without the patches
+hq test                release gate: patch checks + full suites (reuse exact results)
+hq test --full         same gate, bypass and refresh full-suite evidence
+hq test --quick        patch checks only, does not authorize a release
 hq release             publish the tested queue as the next build
 hq rehearse            repeat the install / update / back-to-official drill for a build
 ```
@@ -68,6 +70,29 @@ Tests never run on the maintainer's own Hermes. `lab/setup-lab.sh` creates isola
 (rootless podman, own home, own toolchain) on this machine or another one; `lab/rt` runs a
 command there against one exact commit. Set `lab_host` in `local.toml` (`"local"` or an ssh
 target).
+
+### What can be reused
+
+For a release, run `hq test`, then `hq release`. Even a one-line change runs the full Python
+suite and all three vitest roots on the **new** commit. A path or import filter is not a
+release gate: for example a Desktop test reads the Python source of the web preview directly.
+The patch-specific red/green and type checks still run first. `hq test --quick` is for working
+on a patch; it clears any previous release receipt. A failed gate does not authorize release.
+
+Full-suite evidence is private to `.work/suite-cache/`. The key includes the peeled commit,
+command, runner, actual lab slot/container/image and the installed toolchain fingerprint. A
+missing probe or an install that changes during the run cannot seed the cache. Corrupt or old
+records are misses. Deleting the directory costs time, not coverage. An old `tested.json` from
+before this gate does not count. Use `--full` for a periodic fresh comparison, after changing
+external services the tests depend on, or when investigating a flaky result: wall clock,
+network and concurrent load cannot be frozen by a cache key.
+
+A clean queue Python run needs no base failure comparison. Otherwise counts in the upstream
+summary must match the complete failure table. A previously observed base failure only waives
+a current failure if that file still fails in a fresh check on the bare base. Files new to the
+queue still get the two isolated retries. A red vitest root is compared by failing file, not
+waived just because **some** test also fails on the base. Release rehearsals always use the
+actual candidate and then the published release; they are never served from the test cache.
 
 ## Files
 

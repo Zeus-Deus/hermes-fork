@@ -175,24 +175,7 @@ run_scenario() {  # run_scenario <name> [extra podman args]: one container, fres
 }
 
 SCENARIOS=()
-together() {  # together <name>...: run up to two scenarios at once and wait for them
-  local name pids=()
-  for name in "$@"; do
-    wanted "$name" || { say "  skipping $name (HQ_REHEARSE_ONLY)"; continue; }
-    SCENARIOS+=("$name")
-    CONTAINERS+=("hfr-$RUN_ID-$name")
-    say "  starting $name ($(date +%H:%M:%S))"
-    run_scenario "$name" &
-    pids+=($!)
-  done
-  for name in ${pids[@]+"${pids[@]}"}; do wait "$name" || true; done
-  for name in "$@"; do
-    [ -f "$LOG_DIR/$RUN_ID.$name.part" ] || continue
-    { printf '\n=================== scenario %s ===================\n' "$name"; cat "$LOG_DIR/$RUN_ID.$name.part"; } >> "$LOG"
-    rm -f "$LOG_DIR/$RUN_ID.$name.part"
-    say "  finished $name ($(date +%H:%M:%S))"
-  done
-}
+source "$RUN_DIR/scripts/rehearse/lanes.sh" || die "cannot load the rehearsal scheduler"
 
 # GitHub API quota: the updater inside the containers resolves releases through api.github.com
 # and fails closed when the hourly limit is spent. Better to say so now than after ten minutes.
@@ -374,12 +357,11 @@ $(printf '%s\n' "$SHAPE_LINES" | grep '^REVIEW')"
       | awk -F. -v n="$number" '$3 + 0 < n + 0' | sort -t. -k3,3n | tail -n 1)"
     HOST_GROUP=published
     if [ -n "$PREV" ]; then
-      together official-to-fork previous-build
+      together official-to-fork previous-build no-record
     else
       host_check INFO "no build tag older than $TAG in the build repository: the update from a previous build was not rehearsed"
-      together official-to-fork
+      together official-to-fork no-record
     fi
-    together no-record
   fi
 else
   [ "$TAG_OK" = true ] && HOST_GROUP=image host_check FAIL "the container image builds" "$(tail -n 15 "$LOG")"

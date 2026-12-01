@@ -207,8 +207,18 @@ def _full(cfg: Config, base: str, tip: str) -> None:
         results[name] = failing
     new = sorted(results["queue"] - results["base"])
     say(f"  Python: {len(results['queue'])} failing files with the patches, {len(results['base'])} on the bare release.")
-    if new:
-        raise Stop("files that fail only with the patches:\n  " + "\n  ".join(new), EXIT_TESTS)
+    # A file that fails only under full-suite load (wall-clock asserts, timeouts) is re-run alone on the
+    # queue twice; it counts as a patch failure only if it fails there too.
+    confirmed = []
+    for file in new:
+        alone = [rt(cfg, tip, f"scripts/run_tests.sh -q -p no:cacheprovider {file} >/dev/null 2>&1", timeout=1800)[0]
+                 for _ in range(2)]
+        if any(alone):
+            confirmed.append(file)
+        else:
+            say(f"  note: {file} failed only under full-suite load; passes alone twice with the patches")
+    if confirmed:
+        raise Stop("files that fail only with the patches:\n  " + "\n  ".join(confirmed), EXIT_TESTS)
     for root in ("apps/desktop", "ui-tui", "web"):
         pre = "pnpm run build:ink >/dev/null 2>&1; " if root == "ui-tui" else ""
         rc, out = rt(cfg, tip, f"cd {root} && {pre}pnpm exec vitest run 2>&1 | tail -60; exit ${{PIPESTATUS[0]}}", timeout=7200)

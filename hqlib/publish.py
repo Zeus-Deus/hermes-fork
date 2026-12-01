@@ -28,7 +28,7 @@ def state_file(cfg: Config):
 
 
 def build_tags(lines: list[str]) -> list[str]:
-    tags = [t for t in lines if BUILD_TAG.match(t)]
+    tags = {t for t in lines if BUILD_TAG.match(t)}  # remote + local listings overlap
     return sorted(tags, key=lambda t: int(BUILD_TAG.match(t)[1]))
 
 

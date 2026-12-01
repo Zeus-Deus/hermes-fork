@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+from typing import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from hqlib import ops, publish  # noqa: E402
+from hqlib import evidence, lab, ops, publish  # noqa: E402
 from hqlib import queue as q  # noqa: E402
 from hqlib.core import (EXIT_CONFLICT, EXIT_DECIDE, QUEUE, Config, Git, Stop, base_of, clone_git,  # noqa: E402
                         official_tags, queue_git)
@@ -289,6 +291,184 @@ class TestLanding(Lab):
         self.assertIn('src="https://raw.githubusercontent.com/up/hermes/v0.1.1/assets/b.png"', text)
         self.assertIn("[guide](https://github.com/up/hermes/blob/v0.1.1/docs/g.md)", text)
         self.assertIn("[x](https://e.org) [top](#a)", text)
+
+
+class TestEvidence(unittest.TestCase):
+    green = '=== Summary: 10 files, 22 tests passed, 0 failed (100% complete) in 4.0s (2 workers) ===\nHQ_COMPLETED 10\n'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.cfg = Mock(spec=Config)
+        self.run_suite = Mock(return_value=(0, self.green))
+
+    def cache(self, inputs='one', env: str | None | Callable = 'stable', fresh=False, kind='python'):
+        fingerprint = env if callable(env) else lambda: env
+        return evidence.cached(self.directory, inputs, kind, fresh, fingerprint, self.run_suite)[2]
+
+    def test_live_tool_inventory_not_just_the_image_or_lockfile(self):
+        import runpy
+        scan = runpy.run_path(str(lab.ROOT / 'lab/fingerprint.py'))['scan']
+        def signature():
+            rows = []
+            scan(lambda *parts: rows.append(parts), self.directory)
+            return evidence.digest(rows)
+        library = self.directory / 'installed.py'
+        library.write_text('v1')
+        initial = signature()
+        pycache = self.directory / '__pycache__'
+        pycache.mkdir(); (pycache / 'compiled.pyc').touch()
+        self.assertEqual(signature(), initial)
+        library.write_text('new version')
+        self.assertNotEqual(signature(), initial)
+        installed = signature(); library.unlink()
+        self.assertNotEqual(signature(), installed)
+
+    def test_vitest_reducer_preserves_failed_file_and_rejects_empty_success(self):
+        report = self.directory / 'report.json'
+        rows = [{'status': 'passed', 'name': 'a'}, {'status': 'failed', 'name': 'b',
+                 'assertionResults': [{'status': 'failed'}]}]
+        report.write_text(json.dumps({'success': False, 'testResults': rows}))
+        def reduce_report():
+            return subprocess.run([sys.executable, '-I', '-c', lab.JS_REPORT, report], text=True, capture_output=True)
+        proc = reduce_report()
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(evidence.js_failures(1, proc.stdout), {'b': 'assert'})
+        report.write_text(json.dumps({'success': True, 'testResults': rows[:1], 'numPassedTests': 0}))
+        self.assertNotEqual(reduce_report().returncode, 0)
+
+    def test_exact_key_only_and_forced_refresh(self):
+        self.assertFalse(self.cache()); self.assertTrue(self.cache())
+        self.assertFalse(self.cache(inputs='changed commit or command'))
+        self.assertFalse(self.cache(env='changed toolchain'))
+        self.assertFalse(self.cache(fresh=True)); self.assertTrue(self.cache())
+        self.assertEqual(self.run_suite.call_count, 4)
+
+    def test_drift_no_fingerprint_and_bad_records_do_not_hit(self):
+        self.assertFalse(self.cache(env=Mock(side_effect=['old', 'new'])))
+        self.assertFalse(self.cache(env=None)); self.assertFalse(list(self.directory.iterdir()))
+        self.cache(); entry, = self.directory.glob('*.json')
+        for damaged in ('{}', '[', '[0,"pass","not a checksum"]'):
+            entry.write_text(damaged)
+            self.assertFalse(self.cache()); self.assertTrue(self.cache())
+
+    def test_bad_refresh_invalidates_old_result_including_on_interrupt(self):
+        self.cache(); self.run_suite.return_value = (124, self.green)
+        self.assertFalse(self.cache(fresh=True)); self.assertFalse(self.cache())
+        self.run_suite.return_value = (0, self.green); self.cache()
+        self.run_suite.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.cache(fresh=True)
+        self.assertFalse(list(self.directory.glob('*.json')))
+
+    def test_complete_table_not_a_tail_or_partial_error(self):
+        summary = self.green.split('HQ_COMPLETED')[0].replace('10 files', '402 files').replace('0 failed', '401 failed; FAILED: 401 of 402 files')
+        table = ('=== 400 files with test failures ===\n' + ''.join(f'  tests/test_{i}.py  (1 test failed)\n' for i in range(400))
+                 + '=== 1 file that FAILED AT IMPORT/COLLECTION (0 tests ran) ===\n  tests/test_last.py  ImportError\n')
+        progress = '[100.0% |   22/~22 | ✓22 | ✗0] ✓ tests/sample.py (1✓, 0.1s)\n' * 402
+        raw = (progress + summary + '=== Failure output ===\n--- tests/test_0.py ---\n=== 1 file with test failures ===\n'
+               '  bogus.py\n--- tests/test_last.py ---\ntraceback\n' + table)
+        # C locale also exercises byte-oriented awk (as in the Debian slot).
+        report = subprocess.run(['env', 'LC_ALL=C', 'bash', '-c', lab.PY_REPORT], input=raw, text=True,
+                                capture_output=True, check=True).stdout
+        failures = evidence.failures(1, report, suite=True)
+        self.assertEqual((len(failures), failures['tests/test_last.py']), (401, 'collect'))
+        self.assertNotIn('bogus.py', failures)
+        self.run_suite.return_value = (1, report)
+        self.assertFalse(self.cache()); self.assertTrue(self.cache())
+        for rc, text in ((124, report), (0, report), (1, self.green), (1, table), (1, summary + table[:-45]),
+                         (1, report.replace('HQ_COMPLETED 402', 'HQ_COMPLETED 401')),
+                         (1, report.replace('test_0.py', 'test_1.py')), (0, self.green.replace('22 tests', '0 tests'))):
+            with self.subTest(rc=rc), self.assertRaises(ValueError):
+                evidence.failures(rc, text, suite=True)
+
+    def test_vitest_needs_current_complete_report_and_never_caches_a_failed_root(self):
+        for rc, text in ((0, '{}'), (0, 'null'), (1, '[1,true,{}]'), (0, '[0,true,{}]'), (255, '[1,false,{"x":"assert"}]')):
+            with self.assertRaises((ValueError, TypeError)):
+                evidence.js_failures(rc, text)
+        self.run_suite.return_value = (1, '[1,false,{"x":"assert"}]')
+        self.assertFalse(self.cache(kind='vitest')); self.assertFalse(self.cache(kind='vitest'))
+        self.run_suite.return_value = (0, '[1,true,{}]')
+        self.assertFalse(self.cache(kind='vitest')); self.assertTrue(self.cache(kind='vitest'))
+
+    def test_warm_baseline_cannot_permanently_waive_a_flake(self):
+        result = ({'shared.py': 'assert'}, Mock(stderr=evidence.HIT))
+        with (patch.object(lab, 'python_result', return_value=result) as suites,
+              patch.object(lab, 'py_run', side_effect=[({}, ''), ({}, ''), ({'shared.py': 'assert'}, '')]) as check,
+              patch.object(lab, 'js_run') as js, self.assertRaises(Stop) as err):
+            lab._full(self.cfg, 'base', 'tip', fresh=False)
+        self.assertIn('shared.py', str(err.exception)); self.assertEqual(suites.call_count, 2)
+        self.assertEqual([c.args[1:] for c in check.call_args_list],
+                         [('base', ['shared.py']), ('tip', ['shared.py']), ('tip', ['shared.py'])])
+        js.assert_not_called()
+
+    def test_two_clean_retries_and_all_three_js_roots(self):
+        with (patch.object(lab, 'python_result', side_effect=[({'flake.py':'assert'}, Mock(stderr='')), ({}, Mock(stderr=''))]),
+              patch.object(lab, 'py_run', return_value=({}, '')) as isolated, patch.object(lab, 'js_run', return_value=({},'')) as js):
+            lab._full(self.cfg, 'base', 'tip', fresh=True)
+        self.assertEqual(isolated.call_count, 2)
+        self.assertEqual([c.args[2] for c in js.call_args_list], ['apps/desktop','ui-tui','web'])
+        self.assertTrue(all(c.kwargs == {'suite':True, 'fresh':True} for c in js.call_args_list))
+
+    def test_unrelated_red_js_file_does_not_waive_a_regression(self):
+        with (patch.object(lab, 'python_result', return_value=({},Mock(stderr=''))) as py,
+              patch.object(lab, 'js_run', side_effect=[({'new':'assert'},''), ({'other':'assert'},'')]),
+              self.assertRaisesRegex(Stop, 'new')):
+            lab._full(self.cfg, 'base', 'tip', fresh=False)
+        py.assert_called_once_with(self.cfg, 'tip', [], suite=True, fresh=False)
+
+    def test_published_rehearsal_keeps_two_lanes_and_joins_every_child(self):
+        script = r"""set -eu
+source "$1"; LOG_DIR=$2; LOG=$2/report; RUN_ID=r; SCENARIOS=(); CONTAINERS=()
+wanted() { return 0; }; say() { :; }
+run_scenario() {
+  case $1 in
+    long) for ((i=0;i<150;i++)); do [[ ! -e $LOG_DIR/third ]] || break; sleep .02; done;
+          [[ -e $LOG_DIR/third ]] || return 1;;
+    short) sleep .1; touch "$LOG_DIR/short";;
+    third) [[ -e $LOG_DIR/short ]] || exit 1; touch "$LOG_DIR/third";;
+  esac
+  printf '%s\n' "$1" > "$LOG_DIR/$RUN_ID.$1.part"
+}
+together long short third
+[[ ${#SCENARIOS[@]} == 3 && -e $LOG_DIR/third ]]
+"""
+        subprocess.run(['bash', '-c', script, 'test', lab.ROOT/'rehearse/lanes.sh', self.directory], check=True, timeout=6)
+        content = (self.directory/'report').read_text()
+        self.assertEqual(content.count('=================== scenario '), 3)
+
+
+class TestReleaseEvidence(Lab):
+    def test_quick_legacy_and_failed_refresh_cannot_release(self):
+        git = self.start()
+        self.add(self.port('patch', {'app.py': 'new\n', 'tests/test_app.py': 'test\n'}), name='patch')
+        tip = git('rev-parse', 'HEAD')
+        receipt = lab.tested_file(self.cfg)
+        for legacy in ({'tip': tip}, {'tip': tip, 'full': True}):
+            receipt.write_text(json.dumps(legacy))
+            with self.assertRaisesRegex(Stop, 'completed release gate'):
+                publish.release(self.cfg, git)
+        with patch.object(lab, 'run_all', side_effect=[({},''), ({'tests/test_app.py':'assert'},'')]*3):
+            with patch.object(lab, '_full') as suites:
+                lab.test(self.cfg, git, full=False, quick=True)
+                self.assertFalse(receipt.exists()); suites.assert_not_called()
+                lab.test(self.cfg, git, full=False)
+                base_sha = git('rev-parse','v0.1.0^{commit}')
+                suites.assert_called_once_with(self.cfg, base_sha, tip, fresh=False)
+                record = json.loads(receipt.read_text())
+                self.assertEqual(record['base_sha'], base_sha)
+                with patch.object(publish, 'preflight', side_effect=Stop('at preflight')), self.assertRaisesRegex(Stop, 'at preflight'):
+                    publish.release(self.cfg, git)
+                for field in ('gate', 'base_sha', 'tip', 'full'):
+                    receipt.write_text(json.dumps({**record, field: None}))
+                    with self.assertRaisesRegex(Stop, 'completed release gate'):
+                        publish.release(self.cfg, git)
+                receipt.write_text(json.dumps(record))
+                suites.side_effect = Stop('failed')
+                with self.assertRaisesRegex(Stop, 'failed'):
+                    lab.test(self.cfg, git, full=True)
+                self.assertFalse(receipt.exists())
 
 
 if __name__ == "__main__":

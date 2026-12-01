@@ -151,8 +151,10 @@ def release(cfg: Config, git: Git, resume_only: bool = False, abandon: bool = Fa
         raise Stop(f"release {state['tag']} of another commit is unfinished (stage '{state['stage']}'). "
                    f"Finish it from that commit, or give it up with `hq release --abandon`.", EXIT_GATE)
     tested = read_json(lab.tested_file(cfg), {})
-    if tested.get("tip") != tip:
-        raise Stop("this exact queue has not passed `hq test` yet", EXIT_GATE)
+    if (not isinstance(tested, dict) or tested.get("tip") != tip
+            or tested.get("base_sha") != git("rev-parse", f"{base}^{{commit}}")
+            or tested.get("full") is not True or tested.get("gate") != lab.gate_identity(cfg)):
+        raise Stop("this exact queue needs a completed release gate: run `hq test`", EXIT_GATE)
     if not patches:
         raise Stop("the queue is empty: point the devices back at official instead of releasing", EXIT_GATE)
 

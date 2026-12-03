@@ -25,6 +25,13 @@ class LiveTest(unittest.TestCase):
     def test_exact_run(self):
         self.verify()
 
+    def test_dispatch_visible_after_transient_not_found(self):
+        replies = [Stop('HTTP 404'), dict(self.data, status='queued', display_title=''), self.data,
+                   {'total_count': 3, 'jobs': self.jobs}]
+        with patch.object(live, 'api', side_effect=replies), patch.object(live.time, 'sleep') as sleep:
+            live.wait(self.state, 'published', self.receipt)
+        self.assertEqual([args for args, _ in sleep.call_args_list], [(3,), (3,)])
+
     def test_wrong_request_controller_attempt_or_result(self):
         for field, value in [('head_sha', '0'*40), ('run_attempt', 2), ('display_title', 'another request'),
                              ('conclusion', 'failure'), ('head_repository', {'full_name': 'another/repo'})]:

@@ -42,11 +42,23 @@ def wait(state, stage, receipt):
                 'event': 'workflow_dispatch', 'head_branch': 'tools', 'id': receipt['id'], 'run_attempt': 1,
                 'display_title': f"live {stage} {state['tag']} {state['tip']} {receipt['request']}",
                 'html_url': receipt['url']}
-    deadline = time.monotonic() + 115 * 60
+    start = time.monotonic()
+    deadline = start + 115 * 60
     while True:
-        data = api(root)
+        try:
+            data = api(root)
+        except Stop as exc:
+            # Dispatch can return the permanent run URL before the read replica sees it.
+            if 'HTTP 404' not in str(exc) or time.monotonic() - start >= 60:
+                raise
+            time.sleep(3)
+            continue
         if (any(data.get(k) != v for k, v in expected.items()) or
                 any(data.get(k, {}).get('full_name') != REPO for k in ('repository', 'head_repository'))):
+            # Fields such as the display title can lag while a just-dispatched run is queued.
+            if data.get('status') != 'completed' and time.monotonic() - start < 60:
+                time.sleep(3)
+                continue
             raise Stop('rehearsal identity changed: ' + receipt['url'], EXIT_GATE)
         if data['status'] == 'completed':
             break

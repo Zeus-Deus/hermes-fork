@@ -64,6 +64,12 @@ the previous build until a new one is released, so there is never a reason to ru
 
 It can be interrupted at any point and run again. A tag is never moved and a number never reused.
 
+For v0.0.3, `hq release --ci-run 47010082343` verifies the approved cold run, its pinned
+controller, exact tip and base, every required job and the completed shard union. It dispatches
+both live drills on the separate read-only CI controller. Resuming a hosted release keeps that
+mode; it never falls back to the lab. Evidence is retained in `.work/release-v0.0.3.json` after
+success. A different candidate or controller needs a new, reviewed approval.
+
 ## Test lab
 
 Tests never run on the maintainer's own Hermes. `lab/setup-lab.sh` creates isolated containers

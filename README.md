@@ -56,13 +56,13 @@ Maintaining the build (patch queue, tests, releases): [MAINTAINING.md](MAINTAINI
 
 ---
 
-> **Everything below is the official Hermes Agent README of v1.0.0, unchanged.**
-> Source: https://github.com/NousResearch/hermes-agent/blob/v1.0.0/README.md
+> **Everything below is the official Hermes Agent README of v1.0.2, unchanged.**
+> Source: https://github.com/NousResearch/hermes-agent/blob/v1.0.2/README.md
 
 ---
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.0.0/assets/banner.png" alt="Hermes Agent" width="100%">
+  <img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.0.2/assets/banner.png" alt="Hermes Agent" width="100%">
 </p>
 
 # Hermes Agent ☤
@@ -74,9 +74,9 @@ Maintaining the build (patch queue, tests, releases): [MAINTAINING.md](MAINTAINI
   <a href="https://discord.gg/NousResearch"><img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
   <a href="https://nousresearch.com"><img src="https://img.shields.io/badge/Built%20by-Nous%20Research-blueviolet?style=for-the-badge" alt="Built by Nous Research"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.0.0/README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-中文-red?style=for-the-badge" alt="中文"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.0.0/README.ur-pk.md"><img src="https://img.shields.io/badge/Lang-اردو-green?style=for-the-badge" alt="اردو"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.0.0/README.es.md"><img src="https://img.shields.io/badge/Lang-Español-orange?style=for-the-badge" alt="Español"></a>
+  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.0.2/README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-中文-red?style=for-the-badge" alt="中文"></a>
+  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.0.2/README.ur-pk.md"><img src="https://img.shields.io/badge/Lang-اردو-green?style=for-the-badge" alt="اردو"></a>
+  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.0.2/README.es.md"><img src="https://img.shields.io/badge/Lang-Español-orange?style=for-the-badge" alt="Español"></a>
 </p>
 
 **The self-improving AI agent built by [Nous Research](https://nousresearch.com).** It's the only agent with a built-in learning loop — it creates skills from experience, improves them during use, nudges itself to persist knowledge, searches its own past conversations, and builds a deepening model of who you are across sessions. Run it on a $5 VPS, a GPU cluster, or serverless infrastructure that costs nearly nothing when idle. It's not tied to your laptop — talk to it from Telegram while it works on a cloud VM.
@@ -283,9 +283,9 @@ What gets imported from OpenClaw:
 
 We welcome contributions! See the [Contributing Guide](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing) for development setup, code style, and PR process.
 
-Start with the [PM developer workflow](https://github.com/NousResearch/hermes-agent/blob/v1.0.0/website/docs/reference/package-management.md#developer-workflow)
+Start with the [PM developer workflow](https://github.com/NousResearch/hermes-agent/blob/v1.0.2/apps/docs/content/en/reference/package-management.md#developer-workflow)
 for activation, daily use, dependency changes, and leaving the environment.
-[Development Setup](https://github.com/NousResearch/hermes-agent/blob/v1.0.0/CONTRIBUTING.md#development-setup) covers the separate test environment and verification commands.
+[Development Setup](https://github.com/NousResearch/hermes-agent/blob/v1.0.2/CONTRIBUTING.md#development-setup) covers the separate test environment and verification commands.
 
 ---
 
@@ -301,7 +301,7 @@ for activation, daily use, dependency changes, and leaving the environment.
 
 ## License
 
-MIT — see [LICENSE](https://github.com/NousResearch/hermes-agent/blob/v1.0.0/LICENSE).
+MIT — see [LICENSE](https://github.com/NousResearch/hermes-agent/blob/v1.0.2/LICENSE).
 
 **Forks & third-party credentials:** Open-source forks and redistributions of Hermes Agent need their own Google Cloud OAuth client and must not reuse Nous Research's Client ID. A fork's own client will not get Connect with Gemini access unless Google approves it.
 

@@ -45,6 +45,8 @@ def remote_tags(git: Git, url: str, pattern: str) -> dict[str, str]:
 
 def source_link(cfg: Config, source: str) -> str:
     label = source.rsplit(" ", 1)[0] if " " in source else source
+    if label == "local":   # a hand port written for this fork (`hq add --commit`): no pull request or branch to link
+        return "this fork"
     if label.startswith("#"):
         return f"[{label}](https://github.com/{cfg.upstream}/pull/{label[1:]})"
     if ":" in label:

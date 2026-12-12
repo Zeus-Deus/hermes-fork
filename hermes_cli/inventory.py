@@ -199,6 +199,11 @@ def build_models_payload(
         except Exception:
             metadata_config = None
     if capabilities:
+        # Capability building reads a custom Responses endpoint's catalog for its speed tiers: the row's
+        # ``-900k`` picks come from that same read.
+        from hermes_cli.model_switch_providers import add_route_context_variants
+
+        add_route_context_variants(rows, fetch=True, config=metadata_config)
         _apply_capabilities(rows, metadata_config=metadata_config, relay_daybreak=relay_daybreak)
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
@@ -745,7 +750,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         daybreak_models, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
-    from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
+    from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
     from agent.codex_service_tiers import custom_route_tiers
     from hermes_cli.config_providers import remember_route_lookups
 
@@ -769,7 +774,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     _app_server = isinstance(_model_cfg, dict) and str(
         _model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
 
-    speed_config = remember_route_lookups(metadata_config)  # a custom route's entries, read once per row too
+    speed_config = remember_route_lookups(metadata_config)  # a custom route's entries, read once per row
     for row in rows:
         slug = row.get("slug") or ""
         if slug == "moa":
@@ -782,7 +787,6 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         effort_entries = effort_entries_for(slug, row.get("api_url"))
         facts = _picker_provider_facts(slug, metadata_config)
         known_facts = {} if facts is None else {"facts": facts}
-        codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the window switch below
         # A relay's opt-in is read from the payload's config snapshot, not config.yaml once per model.
         daybreak = set() if _app_server else daybreak_models(
             row.get("models") or [], provider=slug, base_url=row.get("api_url"), config=metadata_config,
@@ -805,7 +809,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["ultrafast"] = True
             if model in daybreak:
                 entry["daybreak"] = True
-            if codex_row and (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
+            # The label asks a custom endpoint only where its speed tiers are read anyway; else memory answers.
+            if (window := extended_context_window(model, **route, listing=True)):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
             if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["persistent_reasoning"] = True

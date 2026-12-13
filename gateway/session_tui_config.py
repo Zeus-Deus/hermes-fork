@@ -194,6 +194,9 @@ async def config_set(connection, ref, params):
     if key in _SESSION_CONTROL_KEYS or not isinstance(key, str):
         from gateway.session_busy_controls import busy_config
         return await busy_config(connection, ref, params, write=True)
+    if key == 'persistent_reasoning':
+        from gateway.session_persistent import persistent_config
+        return await persistent_config(connection, ref, params, write=True)
     if set(params) - {'session_id', 'profile', 'key', 'value'}:
         raise AuthorityRefusal('invalid_params')
     policy = _authorize_write(connection, ref, params)
@@ -408,6 +411,9 @@ async def _set_command_setting(connection, ref, params):
         return {'key': 'yolo', 'value': '1' if enable else '0', 'scope': 'global'}
     if not value:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_persistent import WORD, switch_on_setting
+    if value == WORD:  # never an effort value: the chat's in-memory switch (gateway/session_persistent.py)
+        return await switch_on_setting(connection, ref, scope)
     from gateway.run import _profile_runtime_scope
     from hermes_constants import parse_reasoning_effort
     from gateway.slash_commands_model import _REASONING_DISPLAY_TOGGLES

@@ -99,6 +99,7 @@ class LiveSession:
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at
     # once, committed to the policy at the next boundary (gateway/session_setting_commands.py).
     pending_reasoning: tuple | None = None
+    persistent_reasoning: object = None  # the chat's Persistent switch, memory only (session_persistent.PersistentSwitch)
     # Folder a ``desktop_project`` tool call moved this chat to mid-turn: committed as its ``workspace``
     # mutation at the next boundary (gateway/local_desktop_ui.py, session_mutation_policy.py).
     pending_workspace: str | None = None

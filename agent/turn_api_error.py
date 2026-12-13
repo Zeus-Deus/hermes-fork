@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.persistent_mode import failed_turn, failure_result
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
@@ -85,6 +86,11 @@ def handle_api_error(
         thinking_spinner = None
     if agent.thinking_callback:
         agent.thinking_callback("")
+
+    # A Persistent request the endpoint refused (or one that could not be sent as Persistent) ends the turn
+    # before any recovery: no retry, no reasoning-disable rung, no silent request at another effort.
+    if (_persistent_failure := failed_turn(agent, api_error, api_kwargs)) is not None:
+        return _verdict("return", failure_result(_persistent_failure, messages, api_call_count))
 
     _recovered, active_system_prompt = recover_before_classification(
         agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,

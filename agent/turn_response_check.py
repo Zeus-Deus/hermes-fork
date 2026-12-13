@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
+from agent.persistent_mode import failure_result, refused_response
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
@@ -132,6 +133,9 @@ def check_api_response(
         resp_model = getattr(response, 'model', 'N/A') if response else 'N/A'
         logging.debug(f"API Response received - Model: {resp_model}, Usage: {response.usage if hasattr(response, 'usage') else 'N/A'}")
 
+    # A Persistent request refused in a ``response.failed`` body ends the turn as the HTTP refusal does.
+    if (_persistent_failure := refused_response(agent, response, api_kwargs)) is not None:
+        return _verdict("return", failure_result(_persistent_failure, messages, api_call_count))
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
         _iv = retry_invalid_response(

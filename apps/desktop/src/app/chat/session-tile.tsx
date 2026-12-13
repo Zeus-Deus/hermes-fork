@@ -378,6 +378,7 @@ function TileChat({
           ownerConnectionId={ownerRoute?.connectionId || undefined}
           profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
           requestGateway={requestTileGateway}
+          socketProfile={ownerRoute?.profile || undefined}
         />
       ) : null,
     [
@@ -399,6 +400,7 @@ function TileChat({
           ownerConnectionId={ownerRoute?.connectionId || undefined}
           profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
           requestGateway={requestTileGateway}
+          socketProfile={ownerRoute?.profile || undefined}
         />
       ) : null,
     [

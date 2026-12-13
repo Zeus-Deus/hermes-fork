@@ -30,11 +30,13 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { $activeConnectionId } from '@/store/connections'
 import { beginProfilePick } from '@/store/default-profile'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { persistentChatForOwner, refreshPersistent, watchPersistent } from '@/store/persistent-mode'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -1084,7 +1086,18 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                 session_id: sessionId
               })
 
-              renderSlashOutput(`reasoning: ${current.value || 'medium'} · display ${current.display || 'hide'}`)
+              // The chat's Persistent switch, asked now: never a remembered value (an older owner refuses it).
+              const persistent = await requestGateway<{ value?: unknown }>('config.get', {
+                key: 'persistent_reasoning',
+                session_id: sessionId
+              }).then(
+                answer => answer?.value === true,
+                () => false
+              )
+
+              const level = persistent ? 'persistent' : current.value || 'medium'
+
+              renderSlashOutput(`reasoning: ${level} · display ${current.display || 'hide'}`)
 
               return
             }
@@ -1093,6 +1106,19 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const value = result.value || params.value
 
             applyReasoningSlashResult(result.value)
+
+            // `persistent` turned the chat's switch on, an ordinary level turned it off: the pill asks the owner.
+            if (result.value === 'persistent') {
+              // The captured destination's owner (a tile's own connection), not the window's active one.
+              const ambient = { connectionId: $activeConnectionId.get() ?? '', profile: $activeGatewayProfile.get() }
+              void watchPersistent(
+                (method, params) => requestGateway(method, params),
+                persistentChatForOwner(destination.owner, ambient, sessionId)
+              )
+            } else {
+              refreshPersistent(sessionId)
+            }
+
             // Typed while a reply streams: the owner applies the level from the next turn.
             renderSlashOutput(
               result.status === 'deferred'

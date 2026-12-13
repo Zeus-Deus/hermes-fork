@@ -4846,6 +4846,7 @@ export interface PluginsManageParams {
   inspected_sha?: string | null
   capability_consent?: PluginCapabilityConsent | null
   accept_capabilities?: boolean | null
+  approved_delta?: Record<string, string[]> | null
   values?: Record<string, unknown> | null
   names?: string[] | null
 }

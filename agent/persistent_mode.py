@@ -6,9 +6,12 @@ The endpoint's own Codex-shaped ``/models`` catalog decides whether a model offe
 ``persistent_instructions`` and ``persistent_turn_budget`` (parsed into :class:`PersistentSpec` by
 ``agent/codex_service_tiers.py``). A turn the gateway admits (``gateway/session_persistent.py``) runs under
 :func:`running`; every main-loop request of that turn is sent with ``reasoning.effort = "disabled"``
-(Codex's wire name for Persistent) and two developer items rendered once per turn, so every request of the
-turn carries the same bytes. Nothing here is written to config or the session store; the requests carrying
-the items are seen by whatever sees requests (request dumps on a terminal provider error, enabled hooks).
+(Codex's wire name for Persistent) and developer items laid out append-only, as Codex keeps them: the mode
+block once, and each Persistent turn's budget right before that turn's opening user message (anchored by
+its ``message_uid``), every item rendered once and replayed exactly, so a request's whole ``input`` stays a
+prefix of the next one's and the provider's prompt cache holds across turns. Nothing here is written to
+config or the session store; the requests carrying the items are seen by whatever sees requests (request
+dumps on a terminal provider error, enabled hooks).
 """
 from __future__ import annotations
 
@@ -159,12 +162,40 @@ def _lookup(agent: Any) -> Optional[PersistentSpec]:
 
 
 @dataclass
+class PersistentLedger:
+    """What a chat's Persistent requests replay, held with its switch (gateway/session_persistent.py) and in
+    memory only: the specification the mode block was rendered from, that block, the budget of the turn that
+    last started a clean segment (``head``: sent right after the request's leading items), and one anchor per
+    later Persistent turn, in turn order: the opening user message's ``message_uid`` -> the budget item that
+    turn rendered. No user text, no history. Any change of the switch replaces it with a fresh one, so a turn
+    admitted under an older selection only ever writes into a ledger nobody reads any more."""
+    spec: Optional[PersistentSpec] = None
+    mode: Optional[dict] = None
+    head: Optional[dict] = None
+    anchors: list = field(default_factory=list)
+
+
+@dataclass
 class PersistentTurn:
     """One person's turn on a chat with the switch on. Its route is admitted at its first main-loop request
     that is not on a fallback (the primary is restored by then); ``refusal`` set: that route does not offer
     it, so the turn ends with that message. The items are rendered once and copied into each request, so
-    every request of the turn carries the same bytes."""
+    every request of the turn carries the same bytes. ``incoming_uid`` is the uid of the message that started
+    the turn, taken before any repair can merge it; ``opening_uid`` is the uid of the row that holds it at the
+    turn's first request assembly; ``provenance``: the uid of each user row of the latest assembled
+    request (None: no mark); ``rebased``: that message left the request (compaction) or the specification
+    changed, so the turn's items sit at the head for the rest of the turn. ``plan``: the current request's
+    ``(position, item as rendered, digest of the item after it)`` for each inserted item, what the guards
+    verify; nothing in it is reachable from the request."""
     switch_off: Callable[[], None]
+    ledger: PersistentLedger = field(default_factory=PersistentLedger)
+    incoming_uid: Optional[str] = None
+    opening_uid: Optional[str] = None
+    opening_seen: bool = False
+    rebased: bool = False
+    plan: tuple = ()
+    provenance: Optional[list] = None
+    _kinds: tuple = ()
     started: datetime = field(default_factory=lambda: datetime.now(UTC).replace(microsecond=0))
     spec: Optional[PersistentSpec] = None
     route: Optional[tuple] = None
@@ -222,16 +253,158 @@ def _admitted(agent: Any) -> Optional[PersistentTurn]:
     return turn
 
 
-def _splice_at(items: list, first: Any) -> int:
+def _splice_at(items: list) -> int:
     """After any leading compaction checkpoints and Hermes' own developer prompt: before every conversation
     item, so never between a tool call and its result."""
     at = 0
     while at < len(items) and isinstance(items[at], dict) and items[at].get("type") == "compaction":
         at += 1
-    if (at < len(items) and items[at] != first and isinstance(items[at], dict)
+    if (at < len(items) and isinstance(items[at], dict)
             and items[at].get("role") == "developer" and items[at].get("type") in (None, "message")):
         at += 1
     return at
+
+
+# Request-local provenance: while a request is assembled, each user row of its copy carries its canonical
+# ``message_uid`` (``build_api_messages``) until :func:`take_provenance` takes the marks off, inside the assembly
+# right after the last step that rewrites or merges rows; never sent, never stored, never seen by MoA, hooks or
+# estimates.
+_ANCHOR = "_persistent_anchor"
+
+
+def _may_decorate(agent: Any) -> bool:
+    """Whether this request can be a Persistent one: the primary Responses route, not a fallback, a voice route
+    or an MoA turn (the virtual ``moa`` provider). Only such a request carries marks at all."""
+    return (getattr(agent, "provider", None) != "moa" and getattr(agent, "api_mode", None) == "codex_responses"
+            and not getattr(agent, "_provider_fallback_active", False)
+            and getattr(agent, "_voice_route_state", None) is None)
+
+
+def note_incoming(agent: Any, user_msg: Any) -> None:
+    """For a bound Persistent turn: the incoming message's own uid (``stamp_message_uid``: minted early,
+    idempotent), before alternation repair can merge it into another row. An ordinary turn is not touched."""
+    turn = getattr(agent, "_persistent_turn", None)
+    if turn is not None and isinstance(user_msg, dict):
+        from agent.message_metadata import stamp_message_uid
+        turn.incoming_uid = stamp_message_uid(user_msg)
+
+
+def _opening_row_uid(canonical: list, incoming: Optional[str]) -> Optional[str]:
+    """The uid of the user row that holds the incoming message: the row itself, or the row it was merged
+    into (its absorbed uids name it). Found by identity, never by text; None when no row holds it."""
+    from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID
+    for msg in reversed(canonical) if incoming else ():
+        absorbed = msg.get(ABSORBED_MESSAGE_UIDS) if isinstance(msg, dict) else None
+        if isinstance(msg, dict) and msg.get("role") == "user" and (
+                msg.get(MESSAGE_UID) == incoming or isinstance(absorbed, list) and incoming in absorbed):
+            uid = msg.get(MESSAGE_UID)
+            return uid if isinstance(uid, str) and uid else None
+    return None
+
+
+def mark_user_rows(agent: Any, canonical: list, api_messages: list) -> None:
+    """For a bound Persistent turn: resolve its opening row once, and mark each user row of the request copy
+    (one per canonical row) with its uid. A row a later step absorbs (an adjacent-user merge keeps the first
+    row's keys) or replaces (a context engine) loses its mark: that anchor is not visible in this request,
+    never guessed."""
+    turn = getattr(agent, "_persistent_turn", None)
+    if turn is None:
+        return
+    from agent.message_metadata import MESSAGE_UID
+    if not turn.opening_seen:
+        turn.opening_seen = True
+        turn.opening_uid = _opening_row_uid(canonical, turn.incoming_uid)
+    if not _may_decorate(agent):
+        return
+    for msg, api_msg in zip(canonical, api_messages):
+        if isinstance(msg, dict) and msg.get("role") == "user" and msg.get(MESSAGE_UID) and isinstance(api_msg, dict):
+            api_msg[_ANCHOR] = msg[MESSAGE_UID]
+
+
+def take_provenance(agent: Any, api_messages: list) -> None:
+    """Take the marks off *api_messages* in place and keep each user row's uid, in order, on the bound turn
+    for every request built from this assembly (its retries included)."""
+    turn = getattr(agent, "_persistent_turn", None)
+    if turn is None:
+        return
+    uids = []
+    for msg in api_messages:
+        if isinstance(msg, dict):
+            uid = msg.pop(_ANCHOR, None)
+            if msg.get("role") == "user":
+                uids.append(uid)
+    turn.provenance = uids
+
+
+def _is_user_item(item: Any) -> bool:
+    return isinstance(item, dict) and item.get("role") == "user" and item.get("type") in (None, "message")
+
+
+def _is_ours(item: Any) -> bool:
+    """A developer item this module inserts (developer items only: user, assistant and tool text may quote
+    the markers freely)."""
+    if not isinstance(item, dict) or item.get("role") != "developer" or item.get("type") not in (None, "message"):
+        return False
+    content = item.get("content")
+    first = content[0] if isinstance(content, list) and content else content
+    text = first.get("text") if isinstance(first, dict) else first
+    return isinstance(text, str) and text.startswith(("<persistent_mode>", "<developer_instructions>"))
+
+
+def _layout(turn: PersistentTurn, items: list, mode: dict, budget: dict) -> list:
+    """``[(position in items, item, what must follow it)]`` in order: the segment head (mode block, head budget)
+    after the leading items, then each visible anchor's budget right before its user item, with the mode
+    block before the earliest of them when there is no head. The turn's own opening message not visible
+    (compaction or an adjacent-user merge absorbed it, no provenance) or a changed specification starts a clean
+    segment: earlier anchors forgotten, this turn's budget the head, for the rest of the turn too. An opening
+    message an earlier turn already anchored (a new message merged into an unanswered one, a resend) takes
+    this turn's budget in that anchor's place, so everything before it keeps its bytes."""
+    ledger, uid, provenance = turn.ledger, turn.opening_uid, turn.provenance
+    if ledger.spec != turn.spec:
+        turn.rebased = turn.rebased or ledger.spec is not None
+        ledger.spec, ledger.mode, ledger.head, ledger.anchors = turn.spec, mode, None, []
+    users = [i for i, item in enumerate(items) if _is_user_item(item)]
+    visible = ({u: i for u, i in zip(provenance, users) if u}
+               if provenance is not None and len(provenance) == len(users) else {})
+    if not turn.rebased and (not uid or uid not in visible):
+        turn.rebased = True
+    if turn.rebased and ledger.head is not budget:
+        ledger.head, ledger.anchors = budget, []
+    elif not turn.rebased:
+        at = next((n for n, (known, _item) in enumerate(ledger.anchors) if known == uid), None)
+        if at is None:
+            ledger.anchors.append((uid, budget))
+        elif ledger.anchors[at][1] is not budget:
+            ledger.anchors[at] = (uid, budget)
+    placed = sorted((visible[u], item) for u, item in ledger.anchors if u in visible)
+    head = _splice_at(items)
+    layout = [(head, ledger.mode, "ours"), (head, ledger.head, "any")] if ledger.head is not None else []
+    for at, item in placed:
+        if not layout:
+            layout.append((at, ledger.mode, "ours"))
+        layout.append((at, item, "user"))
+    return layout
+
+
+def _digest(item: Any) -> str:
+    return hashlib.sha256(json.dumps(item, sort_keys=True, default=str).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _record_plan(turn: PersistentTurn, items: list, kinds: list) -> str:
+    """Verify every inserted item is where the layout put it in *items* (in order, nothing extra of ours, each
+    followed by what it must precede) and record that as the plan the guards compare; '' when it holds."""
+    ours = [i for i, item in enumerate(items) if _is_ours(item)]
+    if [items[i] for i in ours] != [item for item, _kind in kinds]:
+        return "items"
+    plan = []
+    for n, (i, (item, kind)) in enumerate(zip(ours, kinds)):
+        follower = items[i + 1] if i + 1 < len(items) else None
+        if kind == "user" and not _is_user_item(follower) or kind == "ours" and (n + 1 >= len(ours)
+                                                                                    or ours[n + 1] != i + 1):
+            return "neighbour"
+        plan.append((i, item, _digest(follower)))
+    turn.plan = tuple(plan)
+    return ""
 
 
 def decorate_request(agent: Any, api_kwargs: dict[str, Any]) -> None:
@@ -250,10 +423,31 @@ def decorate_request(agent: Any, api_kwargs: dict[str, Any]) -> None:
     include = [item for item in (api_kwargs.get("include") or ()) if item != _ENCRYPTED_REASONING]
     api_kwargs["include"] = [*include, _ENCRYPTED_REASONING]
     items = api_kwargs.get("input")
-    if isinstance(items, list):
-        at = _splice_at(items, None)
-        api_kwargs["input"] = [*items[:at], *copy.deepcopy(turn.items(agent)), *items[at:]]
+    if not isinstance(items, list):
+        raise PersistentModeError(_CHANGED)
+    mode, budget = turn.items(agent)
+    layout = _layout(turn, items, mode, budget)
+    decorated, at = [], 0
+    for position, item, _kind in layout:
+        decorated += [*items[at:position], copy.deepcopy(item)]
+        at = position
+    api_kwargs["input"] = decorated + items[at:]
+    turn._kinds = tuple((item, kind) for _at, item, kind in layout)
+    if _record_plan(turn, api_kwargs["input"], list(turn._kinds)):
+        raise PersistentModeError(_CHANGED)
     turn.sending = True
+
+
+def settle_plan(agent: Any, api_kwargs: Any) -> None:
+    """After sanitization and preflight, before any middleware: the inserted items survived exactly and in
+    place; record their positions in this normalized layout, the one both guards compare against."""
+    turn = getattr(agent, "_persistent_turn", None)
+    if turn is None or not turn.sending:
+        return
+    items = api_kwargs.get("input") if isinstance(api_kwargs, dict) else None
+    if not isinstance(items, list) or _record_plan(turn, items, list(turn._kinds)):
+        turn.sending = False
+        raise PersistentModeError(_CHANGED)
 
 
 def _request_problem(turn: PersistentTurn, api_kwargs: Any) -> str:
@@ -269,11 +463,11 @@ def _request_problem(turn: PersistentTurn, api_kwargs: Any) -> str:
         return "reasoning"
     if _ENCRYPTED_REASONING not in (api_kwargs.get("include") or ()):
         return "include"
-    items, expected = api_kwargs.get("input"), list(turn._items)
-    if not isinstance(items, list) or len(expected) != 2:
+    items = api_kwargs.get("input")
+    if not isinstance(items, list) or not turn.plan:
         return "input"
-    at = _splice_at(items, expected[0])
-    if items[at:at + 2] != expected or sum(item in expected for item in items) != 2:
+    ours = [i for i, item in enumerate(items) if _is_ours(item)]
+    if [(i, items[i], _digest(items[i + 1] if i + 1 < len(items) else None)) for i in ours] != list(turn.plan):
         return "items"
     return ""
 

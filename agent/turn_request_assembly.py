@@ -14,6 +14,7 @@ import logging
 from typing import Any
 
 from agent.message_sanitization import _sanitize_messages_surrogates
+from agent.persistent_mode import take_provenance
 from agent.usage_anchor import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
@@ -177,6 +178,9 @@ def assemble_api_request(
     _sanitize_messages_surrogates(api_messages)
 
     _empty_retry_suffix = add_empty_response_retry_hint(agent, api_messages)
+    # Every row rewrite and merge is done: a Persistent turn's request-local marks come off here, before
+    # the cache plan, MoA preparation, estimates or any observer reads the copy.
+    take_provenance(agent, api_messages)
 
     # No send-time pad loop here: ``repair_empty_non_final_messages`` (inside
     # ``_sanitize_api_messages``) is the single owner of empty-turn repair.

@@ -15,6 +15,8 @@ import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
 import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from '@/lib/reasoning-effort'
 
+import { modelPickerCopy } from './model-picker/copy'
+
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
 // by the Thinking toggle, not the radio.
 
@@ -41,6 +43,13 @@ export type FastControl =
 
 /** OpenAI Daybreak: one profile-wide switch the owning surface writes (`agent.daybreak`). */
 export interface DaybreakControl {
+  on: boolean
+  set: (on: boolean) => void
+}
+
+/** Codex's Persistent mode for the ACTIVE chat's current model only: an in-memory switch the chat's owner
+ *  holds (its ordinary effort stays underneath). Present only when the owner reports the route offers it. */
+export interface PersistentControl {
   on: boolean
   set: (on: boolean) => void
 }
@@ -118,6 +127,8 @@ interface ModelEditSubmenuProps {
   contextControl?: ContextControl
   /** Present only on models this account's Codex catalog lists for Daybreak. */
   daybreak?: DaybreakControl
+  /** Present only for the active chat, when its owner reports Persistent is offered there. */
+  persistent?: PersistentControl
   /** The profile's configured default effort — what an unset row inherits.
    *  Passed in (not read from a store) so this submenu stays pure. */
   defaultEffort: string
@@ -180,6 +191,7 @@ export function ModelOptionsContent({
   isActive,
   onSelectModel,
   onSetOptions,
+  persistent,
   reasoning
 }: ModelEditSubmenuProps) {
   const { t } = useI18n()
@@ -222,7 +234,7 @@ export function ModelOptionsContent({
         ? fastControl.on
         : fastControl.on && serviceTier !== 'ultrafast'
 
-  return !hasFast && !ultrafastSupported && !daybreak && !contextControl && !reasoning ? (
+  return !hasFast && !ultrafastSupported && !daybreak && !contextControl && !persistent && !reasoning ? (
     <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
   ) : (
     <>
@@ -294,6 +306,8 @@ export function ModelOptionsContent({
           />
         </DropdownMenuItem>
       ) : null}
+      {/* Not tied to `reasoning`: a switch that is on must stay reachable to turn it off. */}
+      <PersistentRow control={persistent} />
       {reasoning ? (
         <>
           <DropdownMenuSeparator className="mx-0" />
@@ -316,4 +330,16 @@ export function ModelOptionsContent({
       ) : null}
     </>
   )
+}
+
+/** The active chat's Persistent switch row (nothing when the chat is not offered it). */
+function PersistentRow({ control }: { control?: PersistentControl }) {
+  const label = modelPickerCopy(useI18n().locale).persistent
+
+  return control ? (
+    <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+      {label}
+      <Switch aria-label={label} checked={control.on} className="ml-auto" onCheckedChange={control.set} size="xs" />
+    </DropdownMenuItem>
+  ) : null
 }

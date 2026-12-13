@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import { $daybreakByProfile, daybreakKey } from '@/store/daybreak'
 import { $notifications } from '@/store/notifications'
+import { $persistentByChat } from '@/store/persistent-mode'
 import { $activeSessionId, $currentModel, $currentProvider } from '@/store/session'
 
 import { useModelMenuController } from './use-model-menu-controller'
@@ -90,10 +91,84 @@ it('a queued Daybreak flip goes to the connection that was clicked, not the one 
   rerender({ connection: 'remote', gateway: remote }) // focus moves to another connection's `default`
 
   releaseFirst({ value: true })
-  await waitFor(() => expect(local.request).toHaveBeenCalledTimes(2))
+  // The same gateway also answers the active chat's Persistent read; only the Daybreak writes count here.
+  const daybreakCalls = () => local.request.mock.calls.filter(([, params]) => params?.key === 'daybreak')
+  await waitFor(() => expect(daybreakCalls()).toHaveLength(2))
 
-  expect(local.request).toHaveBeenLastCalledWith('config.set', { key: 'daybreak', profile: 'default', value: false })
+  expect(daybreakCalls().at(-1)).toEqual(['config.set', { key: 'daybreak', profile: 'default', value: false }])
   expect(remote.request).not.toHaveBeenCalledWith('config.set', expect.anything())
   expect(focusedRequest).not.toHaveBeenCalledWith('config.set', expect.anything())
   await waitFor(() => expect($daybreakByProfile.get()[daybreakKey('default', 'local')]).toBe(false))
+})
+
+describe('an ordinary effort pick while Persistent is on', () => {
+  async function pick(rejectEffort: boolean, ownerClearsOnPick: boolean) {
+    $activeSessionId.set('runtime-p')
+    $currentModel.set('gpt-a')
+    $currentProvider.set('relay')
+    $persistentByChat.set({})
+    let persistent = true
+    const calls: string[] = []
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'config.set' && params?.key === 'reasoning') {
+        calls.push('effort')
+
+        if (rejectEffort) {
+          throw new Error('revision_conflict')
+        }
+
+        persistent = persistent && !ownerClearsOnPick // the same level again leaves the switch on
+
+        return { key: 'reasoning', value: params.value }
+      }
+
+      if (params?.key === 'persistent_reasoning') {
+        if (method === 'config.set') {
+          calls.push(`persistent=${String(params.value)}`)
+          persistent = params.value === true
+        }
+
+        return { key: 'persistent_reasoning', value: persistent }
+      }
+
+      return { providers: [] }
+    })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+
+    const { result } = renderHook(
+      () => useModelMenuController({ onSelectModel: vi.fn(), requestGateway: requestGateway as never }),
+      { wrapper }
+    )
+
+    await waitFor(() => expect(result.current.controller.persistent?.on).toBe(true))
+    result.current.controller.setOptions({ effort: 'high' }, { isActive: true, model: 'gpt-a', provider: 'relay' })
+    await waitFor(() => expect(calls[0]).toBe('effort'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    return { calls, persistent }
+  }
+
+  it('sends the pick first, and the off only when the owner left the switch on', async () => {
+    const same = await pick(false, false)
+
+    expect(same.calls).toEqual(['effort', 'persistent=false'])
+    expect(same.persistent).toBe(false)
+
+    const cleared = await pick(false, true)
+
+    expect(cleared.calls).toEqual(['effort'])
+  })
+
+  it('leaves Persistent on when the pick is refused', async () => {
+    const refused = await pick(true, false)
+
+    expect(refused.calls).toEqual(['effort'])
+    expect(refused.persistent).toBe(true)
+  })
 })

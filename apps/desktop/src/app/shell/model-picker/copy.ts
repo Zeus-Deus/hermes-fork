@@ -15,6 +15,9 @@ export interface ModelPickerCopy {
   filterResults: string
   mostRecentlyUsed: string
   opensInNewTab: string
+  /** Codex's Persistent mode: the switch, the pill label and its failure notice. */
+  persistent: string
+  persistentFailed: string
   providerFilterActive: string
   providerFilterAll: string
   providerMenuLabel: string
@@ -46,6 +49,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'Filter results',
     mostRecentlyUsed: 'Most recently used',
     opensInNewTab: ' (opens in a new tab)',
+    persistent: 'Persistent',
+    persistentFailed: "Couldn't change Persistent mode",
     providerFilterActive: 'Provider filter: {provider}',
     providerFilterAll: 'Provider filter: all providers',
     providerMenuLabel: 'Choose a provider',
@@ -74,6 +79,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'نتائج التصفية',
     mostRecentlyUsed: 'الأحدث استخدامًا',
     opensInNewTab: ' (يفتح في علامة تبويب جديدة)',
+    persistent: 'مستمر',
+    persistentFailed: 'تعذّر تغيير الوضع المستمر',
     providerFilterActive: 'عامل تصفية المزوّد: {provider}',
     providerFilterAll: 'عامل تصفية المزوّد: كل المزوّدين',
     providerMenuLabel: 'اختيار مزوّد',
@@ -102,6 +109,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'Filterergebnisse',
     mostRecentlyUsed: 'Zuletzt verwendet',
     opensInNewTab: ' (öffnet in einem neuen Tab)',
+    persistent: 'Dauerhaft',
+    persistentFailed: 'Der Dauerhaft-Modus konnte nicht geändert werden',
     providerFilterActive: 'Anbieterfilter: {provider}',
     providerFilterAll: 'Anbieterfilter: alle Anbieter',
     providerMenuLabel: 'Anbieter auswählen',
@@ -130,6 +139,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'Resultados del filtro',
     mostRecentlyUsed: 'Usados recientemente',
     opensInNewTab: ' (se abre en una pestaña nueva)',
+    persistent: 'Persistente',
+    persistentFailed: 'No se pudo cambiar el modo Persistente',
     providerFilterActive: 'Filtro de proveedor: {provider}',
     providerFilterAll: 'Filtro de proveedor: todos los proveedores',
     providerMenuLabel: 'Elegir un proveedor',
@@ -158,6 +169,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'Résultats du filtre',
     mostRecentlyUsed: 'Utilisés récemment',
     opensInNewTab: ' (s’ouvre dans un nouvel onglet)',
+    persistent: 'Persistant',
+    persistentFailed: 'Impossible de modifier le mode Persistant',
     providerFilterActive: 'Filtre de fournisseur : {provider}',
     providerFilterAll: 'Filtre de fournisseur : tous les fournisseurs',
     providerMenuLabel: 'Choisir un fournisseur',
@@ -186,6 +199,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: '絞り込み結果',
     mostRecentlyUsed: '最近使用した順',
     opensInNewTab: '（新しいタブで開きます）',
+    persistent: '持続',
+    persistentFailed: '持続モードを変更できませんでした',
     providerFilterActive: 'プロバイダーフィルター: {provider}',
     providerFilterAll: 'プロバイダーフィルター: すべてのプロバイダー',
     providerMenuLabel: 'プロバイダーを選択',
@@ -214,6 +229,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: '필터 결과',
     mostRecentlyUsed: '최근 사용순',
     opensInNewTab: ' (새 탭에서 열림)',
+    persistent: '지속',
+    persistentFailed: '지속 모드를 변경할 수 없습니다',
     providerFilterActive: '제공자 필터: {provider}',
     providerFilterAll: '제공자 필터: 모든 제공자',
     providerMenuLabel: '제공자 선택',
@@ -242,6 +259,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'Resultados do filtro',
     mostRecentlyUsed: 'Usados recentemente',
     opensInNewTab: ' (abre em uma nova aba)',
+    persistent: 'Persistente',
+    persistentFailed: 'Não foi possível alterar o modo Persistente',
     providerFilterActive: 'Filtro de provedor: {provider}',
     providerFilterAll: 'Filtro de provedor: todos os provedores',
     providerMenuLabel: 'Escolher um provedor',
@@ -270,6 +289,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: 'Результаты фильтра',
     mostRecentlyUsed: 'Недавно использованные',
     opensInNewTab: ' (открывается в новой вкладке)',
+    persistent: 'Постоянный',
+    persistentFailed: 'Не удалось изменить постоянный режим',
     providerFilterActive: 'Фильтр провайдера: {provider}',
     providerFilterAll: 'Фильтр провайдера: все провайдеры',
     providerMenuLabel: 'Выбрать провайдера',
@@ -298,6 +319,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: '筛选结果',
     mostRecentlyUsed: '最近使用',
     opensInNewTab: '（在新标签页中打开）',
+    persistent: '持续',
+    persistentFailed: '无法更改持续模式',
     providerFilterActive: '提供商筛选：{provider}',
     providerFilterAll: '提供商筛选：所有提供商',
     providerMenuLabel: '选择提供商',
@@ -326,6 +349,8 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     filterResults: '篩選結果',
     mostRecentlyUsed: '最近使用',
     opensInNewTab: '（在新分頁中開啟）',
+    persistent: '持續',
+    persistentFailed: '無法變更持續模式',
     providerFilterActive: '供應商篩選：{provider}',
     providerFilterAll: '供應商篩選：所有供應商',
     providerMenuLabel: '選擇供應商',

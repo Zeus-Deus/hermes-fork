@@ -71,6 +71,9 @@ async def config_get(connection, ref, params):
     if key in ('busy', 'verbose', 'yolo', 'show_reasoning'):
         from gateway.session_busy_controls import busy_config
         return await busy_config(connection, ref, params)
+    if key == 'persistent_reasoning':
+        from gateway.session_persistent import persistent_config
+        return await persistent_config(connection, ref, params)
     policy = _authorize(connection, ref, params)
     if 'cwd' in params and (key != 'project' or not isinstance(params['cwd'], str)):
         raise AuthorityRefusal('invalid_params')

@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
+from agent.persistent_mode import provider_guard
 from agent.redact_phone_policy import redact_assistant_reply
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
@@ -1325,6 +1326,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             raise TimeoutError("Codex Responses stream request retired before terminal response")
         return bool(agent._interrupt_requested)
 
+    persistent_guard = provider_guard(agent)  # bound to this request's own turn, not a later one
+
     def _open_codex_stream(next_api_kwargs: dict[str, Any]):
         from hermes_cli.providers import is_actual_route
 
@@ -1336,6 +1339,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
+        persistent_guard(stream_kwargs)  # after Relay intercepts, on every physical attempt (persistent_mode)
         stream_kwargs["stream"] = True
         return active_client.responses.create(**bypass_sdk_request_transform(stream_kwargs))
 

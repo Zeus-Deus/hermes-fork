@@ -17,6 +17,7 @@ import {
   $selectedStoredSessionId,
   setCurrentReasoningEffort
 } from '@/store/session'
+import { $persistentByChat, $persistentChatOf } from '@/store/persistent-mode'
 import { $sessionStates, publishSessionState } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -56,6 +57,8 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $sessionStates.set({})
   $shellChoice.set(null)
+  $persistentByChat.set({})
+  $persistentChatOf.set({})
   queryClient.clear()
 })
 
@@ -327,5 +330,84 @@ describe('ReasoningPill', () => {
     )
 
     expect(classicRender.baseElement.querySelector('[data-slot="reasoning-menu-context"]')).toBeNull()
+  })
+
+  it("shows the active chat's Persistent switch from its owner, flips it there, hides it without one", async () => {
+    let owner: boolean | 'unknown-key' = false
+    const requestSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'model.options') {
+        return {
+          providers: [
+            {
+              capabilities: { 'claude-sonnet-4-6': { can_disable_reasoning: true, reasoning: true } },
+              models: ['claude-sonnet-4-6'],
+              name: 'Relay',
+              slug: 'anthropic'
+            }
+          ]
+        }
+      }
+
+      if (params?.key === 'persistent_reasoning') {
+        if (owner === 'unknown-key') {
+          throw new Error('invalid_params')
+        }
+
+        if (method === 'config.set') {
+          owner = params.value === true
+        }
+
+        return { key: 'persistent_reasoning', value: owner }
+      }
+
+      return {}
+    })
+    const requestGateway = <T,>(method: string, params?: Record<string, unknown>) =>
+      requestSpy(method, params) as Promise<T>
+    const view: SessionView = { ...tileView('high'), $model: atom('anthropic/claude-sonnet-4-6') }
+
+    const mount = () =>
+      render(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider configClient={null} initialLocale="en">
+            <SessionViewProvider value={view}>
+              <ReasoningPill disabled={false} model={modelState()} />
+              <DropdownMenu modal={false} open>
+                <DropdownMenuContent>
+                  <ReasoningMenuPanel onSelectModel={vi.fn()} requestGateway={requestGateway} />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </SessionViewProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      )
+
+    const first = mount()
+    const toggle = await screen.findByRole('switch', { name: 'Persistent' })
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(requestSpy).toHaveBeenCalledWith('config.get', {
+      key: 'persistent_reasoning',
+      profile: 'default',
+      session_id: 'tile-runtime'
+    })
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(requestSpy).toHaveBeenCalledWith('config.set', {
+        key: 'persistent_reasoning',
+        profile: 'default',
+        session_id: 'tile-runtime',
+        value: true
+      })
+    )
+    await waitFor(() => expect(screen.getByTestId('reasoning-pill').textContent).toBe('Persistent'))
+    first.unmount()
+
+    // An official or older owner refuses the key: no switch, and the pill shows the ordinary level.
+    owner = 'unknown-key'
+    mount()
+    await screen.findByRole('menuitemradio', { name: 'High' })
+    await waitFor(() => expect(screen.getByTestId('reasoning-pill').textContent).toBe('High'))
+    expect(screen.queryByRole('switch', { name: 'Persistent' })).toBeNull()
   })
 })

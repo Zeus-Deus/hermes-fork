@@ -955,6 +955,9 @@ class GatewayModelCommandsMixin:
             self._save_gateway_config_key(f"display.platforms.{platform_key}.show_reasoning", show)
             key = "gateway.reasoning.display_set_on" if show else "gateway.reasoning.display_set_off"
             return t(key, platform=platform_key)
+        if live is not None and ((value == "reset" and not persist_global) or parse_reasoning_effort(value) is not None):
+            from gateway.session_persistent import turn_off
+            turn_off(live)  # an ordinary level ends the chat's Persistent mode
         if value == "reset":
             if persist_global:
                 return t("gateway.reasoning.reset_global_unsupported")
@@ -1022,6 +1025,9 @@ class GatewayModelCommandsMixin:
             source=event.source, session_key=session_key, model=_session_model,
         )
         platform_key = _platform_config_key(event.source.platform)
+        from gateway.session_persistent import WORD, is_on, switch_on_command
+        if args.strip().lower() == WORD:  # the chat's switch, never an effort value; reads its endpoint's catalog
+            return await asyncio.to_thread(switch_on_command, self, session_key, persist_global)
         if args:  # typed path — same applier the picker uses
             return self._apply_reasoning_selection(session_key, platform_key, args, persist_global=persist_global)
         rc = self._reasoning_config
@@ -1046,6 +1052,8 @@ class GatewayModelCommandsMixin:
         else:
             current_effort = rc.get("effort", "medium")
             level = effort_display_label(current_effort, *_route)
+        if _live is not None and is_on(_live):
+            level = f"Persistent ({level} underneath)"
         from agent.reasoning_effort import offered_effort_levels
         # A model that declares its levels (#164122) is offered only those, for the endpoint this
         # session actually talks to (a /model switch carries its own base_url).

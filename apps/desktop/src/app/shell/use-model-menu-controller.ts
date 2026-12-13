@@ -26,9 +26,19 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
+import {
+  $persistentByChat,
+  type PersistentChat,
+  persistentChatKey,
+  refreshPersistent,
+  setPersistent,
+  syncPersistent,
+  watchPersistent
+} from '@/store/persistent-mode'
 import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
+import { modelPickerCopy } from './model-picker/copy'
 
 const UNKNOWN_SERVICE_TIER = atom('')
 const optionEdits = new Map<string, symbol>()
@@ -56,6 +66,9 @@ export interface ModelMenuHostProps {
   onSelectModel: (selection: ModelSelection) => Promise<boolean> | void
   profile?: string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+  /** The registry profile whose socket carries this surface's requests, when it differs from `profile`
+   *  (a tile remapped to another backend profile): only for watching that socket (store/persistent-mode). */
+  socketProfile?: string
 }
 
 /**
@@ -70,9 +83,10 @@ export function useModelMenuController({
   onSelectModel,
   ownerConnectionId,
   profile = 'default',
-  requestGateway
+  requestGateway,
+  socketProfile
 }: ModelMenuHostProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   // Bind to THIS surface's SessionView (primary or tile) so each pane's menu
   // shows/switches its own model — not the primary-only globals.
   const view = useSessionView()
@@ -138,6 +152,44 @@ export function useModelMenuController({
     }
   }, [daybreakListed, ownerConnectionId, profile])
 
+  // The active chat's Persistent switch, as its owner reports it; asked each time a menu opens (this hook
+  // mounts with it) and kept fresh by the store (turn ends, accepted picks, reconnects).
+  const persistentChat: PersistentChat | null = activeSessionId
+    ? { connectionId: ownerConnectionId ?? '', profile, sessionId: activeSessionId, socketProfile }
+    : null
+
+  const persistentKey = persistentChat ? persistentChatKey(persistentChat) : ''
+  const persistentOn = useStore($persistentByChat)[persistentKey]
+
+  useEffect(() => {
+    if (persistentChat) {
+      void watchPersistent((method, params) => daybreakRequest.current(method, params), persistentChat)
+    }
+    // The chat's identity decides when to ask; the object is rebuilt every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [persistentKey, socketProfile])
+
+  const setPersistentOn = (on: boolean) => {
+    if (!persistentChat) {
+      return
+    }
+
+    void setPersistent((method, params) => daybreakRequest.current(method, params), persistentChat, on).then(ok => {
+      if (!ok) {
+        notify({ id: 'persistent-update-failed', kind: 'error', message: modelPickerCopy(locale).persistentFailed })
+      }
+    })
+  }
+
+  const endPersistentAfterPick = async (chat: PersistentChat) => {
+    const request = (method: string, params?: Record<string, unknown>) => daybreakRequest.current(method, params)
+    await syncPersistent(request, chat)
+
+    if ($persistentByChat.get()[persistentChatKey(chat)] === true) {
+      await setPersistent(request, chat, false)
+    }
+  }
+
   const pickLedgerKey = modelPickKey(activeSessionId || 'draft', ownerConnectionId, profile)
 
   const matchesSurface = (route: { model: string; provider: string }) =>
@@ -155,8 +207,10 @@ export function useModelMenuController({
     patch: ModelPreset,
     row: { model: string; provider: string },
     failMessage: string,
-    guard?: { pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
+    guard?: { pickEpoch?: number; surfaceRoute: { model: string; provider: string } },
+    afterEffort?: (applied: boolean) => void
   ) => {
+    let effortNotApplied = false
     const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
     const pickEpoch = guard?.pickEpoch
 
@@ -202,13 +256,18 @@ export function useModelMenuController({
       isCurrent: dimension => {
         const stamp = stamps.get(dimension)!
 
-        return (
+        const current =
           optionEdits.get(stamp.ownerKey) === stamp.owner &&
           (pickEpoch === undefined || currentModelPickEpoch(pickLedgerKey) === pickEpoch) &&
           matchesSurface(surfaceRoute)
-        )
+
+        // A superseded effort write is not sent: its follow-up (the Persistent off) is not either.
+        effortNotApplied = effortNotApplied || (dimension === 'effort' && !current)
+
+        return current
       },
       onFailure: (dimension, confirmed) => {
+        effortNotApplied = effortNotApplied || dimension === 'effort'
         const stamp = stamps.get(dimension)!
 
         if (optionEdits.get(stamp.presetKey) !== stamp.preset) {
@@ -227,6 +286,7 @@ export function useModelMenuController({
         }
       }
     }).finally(() => {
+      afterEffort?.(!effortNotApplied)
       // A settled request only releases its own stamps; a newer writer keeps
       // its identity, even when another session edits the same model preset.
       for (const stamp of stamps.values()) {
@@ -279,6 +339,9 @@ export function useModelMenuController({
 
     presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},
 
+    // Shown only for the active chat, and only once its owner said whether the route offers it.
+    persistent: typeof persistentOn === 'boolean' ? { on: persistentOn, set: setPersistentOn } : undefined,
+
     daybreak: {
       on: daybreakOn,
       set: on => {
@@ -314,6 +377,10 @@ export function useModelMenuController({
             selectCallEpochs.delete(pickToken)
           }
 
+          if (activeSessionId) {
+            refreshPersistent(activeSessionId) // an accepted pick turned the owner's switch off
+          }
+
           return applied
         },
         err => {
@@ -346,7 +413,15 @@ export function useModelMenuController({
         return
       }
 
-      patchPreset(patch, row, t.shell.modelOptions.updateFailed)
+      // An applied ordinary level ends Persistent at the owner. Ask it afterwards; only a pick that left the
+      // switch on (the same level again) sends the off. A refused pick leaves Persistent as it was.
+      const chat = persistentOn === true && patch.effort !== undefined ? persistentChat : null
+
+      patchPreset(patch, row, t.shell.modelOptions.updateFailed, undefined, applied => {
+        if (applied && chat) {
+          void endPersistentAfterPick(chat)
+        }
+      })
     }
   }
 

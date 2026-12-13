@@ -90,6 +90,7 @@ import {
   type DaybreakControl,
   type FastControl,
   ModelEditSubmenu,
+  type PersistentControl,
   resolveContextControl,
   resolveFastControl
 } from './model-edit-submenu'
@@ -206,6 +207,8 @@ export interface ModelMenuController {
    *  can verify no newer pick started on the same surface while it was in flight. */
   beginSelect?: () => number
   current: ModelChoice
+  /** The active chat's Persistent switch (store/persistent-mode.ts); shown on its CURRENT model's row only. */
+  persistent?: PersistentControl
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
   select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
@@ -1242,6 +1245,7 @@ function ModelFamilyRow({
         onSetOptions={patch =>
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
+        persistent={isCurrent ? controller.persistent : undefined}
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}

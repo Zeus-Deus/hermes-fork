@@ -39,13 +39,16 @@ def _advertised_tiers(entry: dict[str, Any]) -> frozenset[str] | None:
     return frozenset() if tiers == [] else None
 
 
-# What a custom Responses endpoint publishes per model in its own Codex-shaped catalog: speed tiers and
-# context windows. In memory only, keyed by profile, endpoint and credential identity (a key_cmd's
-# command, never its token), so the gates' frequent calls neither mint a token nor refetch:
-# (expires_at, {slug: tiers}, {lowercased slug: (context_window, max_context_window)}).
+# What a custom Responses endpoint publishes per model in its own Codex-shaped catalog: speed tiers,
+# context windows and Persistent mode. In memory only, keyed by profile, endpoint and credential identity
+# (a key_cmd's command, never its token), so the gates' frequent calls neither mint a token nor refetch:
+# (expires_at, {slug: tiers}, {lowercased slug: (context_window, max_context_window)},
+#  {lowercased slug: PersistentSpec}).
 _RouteWindows = dict[str, tuple[int, int]]
-_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]], _RouteWindows]] = {}
+_RoutePersistent = dict[str, Any]
+_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]], _RouteWindows, _RoutePersistent]] = {}
 _route_lock = threading.Lock()
+_route_fetches: dict[str, threading.Lock] = {}  # per catalog identity: concurrent misses share one read
 _ROUTE_NEGATIVE_TTL = 300
 _KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
 
@@ -53,6 +56,7 @@ _KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
 def clear_route_catalogs() -> None:
     with _route_lock:
         _route_catalogs.clear()
+        _route_fetches.clear()
 
 
 def _published_windows(entries: list[Any]) -> _RouteWindows:
@@ -69,31 +73,57 @@ def _published_windows(entries: list[Any]) -> _RouteWindows:
             if slug not in disagree and all(type(window) is int and window > 0 for window in pair)}
 
 
-def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[dict[str, frozenset[str]], _RouteWindows, bool]:
-    """``(tiers per slug, windows per slug, answered)`` from the endpoint's ``/models`` catalog;
-    answered is False on failure."""
+def _published_persistent(entries: list[Any]) -> _RoutePersistent:
+    """Each slug's usable Persistent specification (``agent.persistent_mode.parse_spec``); none for a slug
+    whose rows disagree, as for windows."""
+    from agent.persistent_mode import parse_spec
+    rows: dict[str, Any] = {}
+    disagree = set()
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
+            slug, spec = entry["slug"].strip().lower(), parse_spec(entry)
+            if rows.setdefault(slug, spec) != spec:
+                disagree.add(slug)
+    return {slug: spec for slug, spec in rows.items() if slug not in disagree and spec is not None}
+
+
+def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[
+        dict[str, frozenset[str]], _RouteWindows, _RoutePersistent, bool]:
+    """``(tiers per slug, windows per slug, Persistent per slug, answered)`` from the endpoint's ``/models``
+    catalog; answered is False on failure."""
     from agent import model_metadata_http
     from agent.model_metadata import fetch_codex_catalog_entries
+    from hermes_cli.urllib_security import url_origin
     headers = {"authorization": f"Bearer {token}"} if token else {}
     headers.update({str(k).lower(): str(v) for k, v in (extra_headers or {}).items()})
+    answered_from: list[str] = []
+
+    def get(url: str) -> Any:
+        response = model_metadata_http.get(url, headers=headers, timeout=(3, 5),
+                                           verify=model_metadata_http.resolve_verify(base))
+        answered_from.append(str(getattr(response, "url", "") or url))
+        return response
     try:
-        entries, status = fetch_codex_catalog_entries(lambda url: model_metadata_http.get(
-            url, headers=headers, timeout=(3, 5), verify=model_metadata_http.resolve_verify(base)), base_url=base)
+        entries, status = fetch_codex_catalog_entries(get, base_url=base)
     except Exception as exc:
         logger.debug("Catalog probe of %s failed: %s", base, type(exc).__name__)
-        return {}, {}, False
+        return {}, {}, {}, False
     catalog = {}
     for entry in entries:
         if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
             tiers = _advertised_tiers(entry)
             if tiers is not None:
                 catalog[entry["slug"].strip()] = tiers
-    return catalog, _published_windows(entries), status == 200
+    # Persistent texts become developer instructions: only from the configured endpoint, never a redirect's.
+    own = all(url_origin(url) == url_origin(base) for url in answered_from)
+    return catalog, _published_windows(entries), _published_persistent(entries) if own else {}, status == 200
 
 
-def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[dict[str, frozenset[str]], _RouteWindows]:
+def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[
+        dict[str, frozenset[str]], _RouteWindows, _RoutePersistent]:
     """The endpoint's catalog, read with *entry*'s own credential and headers. ``fetch=False`` answers
-    with the windows memory holds (none when it holds none): no token is minted and nothing is asked."""
+    with the windows memory holds (none when it holds none) and only fresh Persistent specifications: no
+    token is minted and nothing is asked."""
     from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
     from hermes_constants import hermes_home_key
     base = str(entry["base_url"]).rstrip("/")
@@ -110,24 +140,32 @@ def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[dict[s
     with _route_lock:
         cached = _route_catalogs.get(key)
         if cached and cached[0] > time.monotonic():
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3]
     if not fetch:
-        return {}, (cached[2] if cached else {})
-    if command:  # One token source per profile and command, so its own cache spares re-minting.
-        source = _KEY_CMD_SOURCES.setdefault((home, command), build_command_token_provider(command, name))
-        token = materialize_probe_api_key(source)
-    # A token command that failed leaves no credential: never probe its endpoint without one.
-    tiers, windows, answered = (_fetch_route_catalog(base, token, entry.get("extra_headers"))
-                                if token or not command else ({}, {}, False))
-    if not answered and cached:
-        # A failed refresh is no newer evidence: a running ``-900k`` session keeps its window (a smaller
-        # budget would compact it) until a catalog that answers replaces it. Tiers are never kept.
-        windows = cached[2]
+        return {}, (cached[2] if cached else {}), {}
     with _route_lock:
-        if key not in _route_catalogs and len(_route_catalogs) >= _MAX_CATALOGS:
-            del _route_catalogs[min(_route_catalogs, key=lambda k: _route_catalogs[k][0])]
-        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), tiers, windows)
-    return tiers, windows
+        gate = _route_fetches.setdefault(key, threading.Lock())
+    with gate:  # one read per identity at a time: a concurrent miss takes that read's answer
+        with _route_lock:
+            cached = _route_catalogs.get(key)
+            if cached and cached[0] > time.monotonic():
+                return cached[1], cached[2], cached[3]
+        if command:  # One token source per profile and command, so its own cache spares re-minting.
+            source = _KEY_CMD_SOURCES.setdefault((home, command), build_command_token_provider(command, name))
+            token = materialize_probe_api_key(source)
+        # A token command that failed leaves no credential: never probe its endpoint without one.
+        tiers, windows, persistent, answered = (_fetch_route_catalog(base, token, entry.get("extra_headers"))
+                                                if token or not command else ({}, {}, {}, False))
+        if not answered and cached:
+            # A failed refresh is no newer evidence: a running ``-900k`` session keeps its window (a smaller
+            # budget would compact it) until a catalog that answers replaces it. Tiers and Persistent never are.
+            windows = cached[2]
+        with _route_lock:
+            if key not in _route_catalogs and len(_route_catalogs) >= _MAX_CATALOGS:
+                del _route_catalogs[min(_route_catalogs, key=lambda k: _route_catalogs[k][0])]
+            _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), tiers, windows,
+                                    persistent)
+    return tiers, windows, persistent
 
 
 def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None,
@@ -144,7 +182,7 @@ def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None
         entry = custom_provider_speed_catalog_entry(provider, base_url, config=config)
         if entry is None:
             return None
-        catalog, _windows = _route_catalog(entry)
+        catalog = _route_catalog(entry)[0]
         slug = strip_codex_context_variant_suffix(str(model)).strip()
         return catalog.get(slug, next((tiers for key, tiers in catalog.items() if key.lower() == slug.lower()), None))
     except Exception:
@@ -161,6 +199,38 @@ def _route_windows(provider: Any, base_url: Any, config: dict[str, Any] | None, 
     speed = custom_provider_speed_catalog_entry(provider, base_url, config=config) if ask == "listed" else None
     return [_route_catalog(entry, fetch=ask == "all" or (speed is not None and entry == speed))[1]
             for entry in custom_provider_window_entries(provider, base_url, config=config)]
+
+
+def custom_route_persistent(model: Any, *, provider: Any, base_url: Any, config: dict[str, Any] | None = None,
+                            ask: str = "none", api_key: Any = None) -> Any:
+    """The Persistent specification (``agent.persistent_mode.PersistentSpec``) the custom Responses endpoint
+    behind this route publishes for *model* (exact slug, only a ``-900k`` suffix stripped), or None. The
+    deciding entries (``custom_provider_window_entries``) must all publish the same one and none may set
+    ``capabilities.persistent_reasoning: false``; a row named as the subscription provider never offers it.
+    *ask* as for :func:`_route_windows`. *api_key*, the key a turn sends with, must be offered the same one
+    by its own catalog. Never raises."""
+    try:
+        from agent.model_metadata import strip_codex_context_variant_suffix
+        from agent.persistent_mode import CAPABILITY
+        from hermes_cli.config_providers import custom_provider_speed_catalog_entry, custom_provider_window_entries
+        from hermes_cli.models import normalize_provider
+        if not model or not provider or normalize_provider(provider) == "openai-codex":
+            return None
+        # The generic ``custom`` runtime names no entry: every entry at the URL decides, even one keyed ``custom``.
+        bare = str(provider).strip().lower() == "custom" and bool(base_url)
+        entries = custom_provider_window_entries("" if bare else provider, base_url, config=config)
+        if not entries or any((e.get("capabilities") or {}).get(CAPABILITY) is False for e in entries):
+            return None
+        speed = custom_provider_speed_catalog_entry(provider, base_url, config=config) if ask == "listed" else None
+        slug = strip_codex_context_variant_suffix(str(model)).lower()
+        specs = [_route_catalog(e, fetch=ask == "all" or (speed is not None and e == speed))[2].get(slug)
+                 for e in entries]
+        if isinstance(api_key, str) and api_key.strip():  # a key_cmd's token source is the entry's own command
+            specs.append(_route_catalog({**entries[0], "key_cmd": "", "api_key": api_key.strip()})[2].get(slug))
+        return specs[0] if specs[0] is not None and all(spec == specs[0] for spec in specs) else None
+    except Exception:
+        logger.debug("custom endpoint Persistent lookup failed", exc_info=True)
+        return None
 
 
 def _extended_window(catalogs: list[_RouteWindows], model: Any) -> int | None:

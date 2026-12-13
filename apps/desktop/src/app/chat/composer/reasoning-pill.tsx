@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
+import { modelPickerCopy } from '@/app/shell/model-picker/copy'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
@@ -13,6 +14,7 @@ import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
 import { reasoningEffortClamp, reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
+import { $persistentByChat, $persistentChatOf, persistentShown } from '@/store/persistent-mode'
 import { $defaultReasoningEffort } from '@/store/session'
 
 import type { ChatBarState } from './types'
@@ -32,9 +34,15 @@ const PILL = cn(
  * Reads THIS surface's SessionView (primary or tile), like the model pill.
  */
 export function ReasoningPill({ disabled, model }: { disabled: boolean; model: ChatBarState['model'] }) {
-  const copy = useI18n().t.shell.modelOptions
+  const { locale, t } = useI18n()
+  const copy = t.shell.modelOptions
   const view = useSessionView()
   const reasoningEffort = useStore(view.$reasoningEffort)
+  const sessionId = useStore(view.$runtimeId)
+  // The owner's word only: re-read on menu open, turn end, accepted picks and reconnect (store/persistent-mode).
+  const persistentByChat = useStore($persistentByChat)
+  const persistentChatOf = useStore($persistentChatOf)
+  const persistent = persistentShown(persistentByChat, persistentChatOf, sessionId)
   const reasoningEffortWire = useStore(view.$reasoningEffortWire)
   const pending = useStore(view.$reasoningEffortPending)
   const defaultEffort = useStore($defaultReasoningEffort)
@@ -46,7 +54,8 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
     }
   }, [disabled])
 
-  if (!model.reasoningMenuContent || model.supportsReasoning === false) {
+  // A model without ordinary reasoning still shows the pill while Persistent is on, to turn it off.
+  if (!model.reasoningMenuContent || (model.supportsReasoning === false && !persistent)) {
     return null
   }
 
@@ -55,13 +64,14 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
   // spells out the CLI's wording in the tooltip, so Ultra is never shown as a
   // distinct wire level the route does not have (#61634).
   const clamp = reasoningEffortClamp(effort, reasoningEffortWire)
-  const label = reasoningEffortLabel(effort, reasoningEffortWire)
+  // Persistent replaces the effort on the wire while on (the ordinary level stays underneath): say so.
+  const label = persistent ? modelPickerCopy(locale).persistent : reasoningEffortLabel(effort, reasoningEffortWire)
 
   // Until the session reports its own effort, the profile default is a guess
   // about to be replaced (#79807). Show the model pill's quiet loader instead.
   const title = pending
     ? copy.effort
-    : clamp
+    : clamp && !persistent
       ? `${copy.effort}: ${copy[clamp.effort]} (${copy.sendsOnRoute(copy[clamp.wire])})`
       : `${copy.effort}: ${label}`
 

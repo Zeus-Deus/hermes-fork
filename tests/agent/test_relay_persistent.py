@@ -3,12 +3,14 @@
 A ``providers:`` entry with ``transport: codex_responses`` whose ``/models`` catalog lists the
 ``persistent`` reasoning level and publishes ``model_messages.persistent_instructions`` and
 ``model_messages.persistent_turn_budget`` offers a per-chat switch. The switch lives in the live chat only.
-While it is on, every request of a person's turn goes out with ``reasoning.effort = "disabled"`` and two
-developer items (the mode, then the turn budget with its deadline); nothing is stored anywhere.
+While it is on, every request of a person's turn goes out with ``reasoning.effort = "disabled"`` and the
+developer items laid out append-only: the mode block once, and each Persistent turn's budget (its start and
+deadline) right before that turn's opening message, so each request extends the one before; nothing is stored.
 """
 import asyncio
 import copy
 from datetime import datetime, timedelta
+import itertools
 import json
 from pathlib import Path
 import re
@@ -441,14 +443,15 @@ def _patch_tools(monkeypatch):
     monkeypatch.setattr("agent.retry_utils.jittered_backoff", lambda *a, **k: 0.0)
 
 
-def _agent(monkeypatch, base_url=RELAY, model="gpt-7-relay", **extra):
+def _agent(monkeypatch, base_url=RELAY, model="gpt-7-relay", *, persist=False, **extra):
     import run_agent
     _patch_tools(monkeypatch)
     agent = run_agent.AIAgent(model=model, provider="custom", api_mode="codex_responses", base_url=base_url,
-                              api_key="sk-relay", quiet_mode=True, max_iterations=6, skip_context_files=True,
-                              skip_memory=True, reasoning_config={"enabled": True, "effort": "high"}, **extra)
+                              api_key="sk-relay", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                              reasoning_config={"enabled": True, "effort": "high"}, **{"max_iterations": 6, **extra})
     agent._cleanup_task_resources = lambda task_id: None
-    agent._persist_session = lambda messages, history=None: None
+    if not persist:
+        agent._persist_session = lambda messages, history=None: None
     agent._save_trajectory = lambda messages, user_message, completed: None
     return agent
 
@@ -666,8 +669,9 @@ def test_without_a_terminal_the_clock_sentence_is_dropped():
 
 
 def _middleware(change):
+    """Execution middleware that corrupts the very request it is handed (no copy), as a plugin may."""
     def rewrite(request, next_call, **_context):
-        return next_call(change(copy.deepcopy(request)))
+        return next_call(change(request))
     return lambda payload, call, **context: rewrite(payload, call, **context)
 
 
@@ -694,10 +698,23 @@ def _drop_include(request):
     return request
 
 
+def _later_deadline(request):
+    budget = _added(request)[1]["content"][0]  # edited in place, its marker kept
+    budget["text"] = re.sub(r"deadline is .+ UTC", "deadline is 2099-01-01 00:00:00 UTC", budget["text"])
+    return request
+
+
+def _other_user_text(request):
+    items = request["input"]
+    anchored = items[next(i for i, item in enumerate(items) if item is _added(request)[1]) + 1]
+    anchored["content"] = "do something else entirely"  # the anchored message, edited in place
+    return request
+
+
 @pytest.mark.parametrize("case", [
     "not-offered", "override-model", "extra-body-model", "extra-body-input", "extra-body-reasoning", "extra-body-include",
     "middleware-model", "middleware-swap", "middleware-move", "middleware-merge", "middleware-include",
-    "relay-intercept"])
+    "middleware-deadline", "middleware-user-text", "relay-intercept"])
 def test_a_request_that_is_not_the_persistent_request_is_never_sent(server, monkeypatch, case):
     """Fail closed at every mutable boundary, through the real streaming path: nothing reaches the relay."""
     from agent.persistent_mode import running
@@ -714,7 +731,8 @@ def test_a_request_that_is_not_the_persistent_request_is_never_sent(server, monk
     elif case.startswith("middleware"):
         change = {"middleware-model": lambda r: {**r, "model": "gpt-other"}, "middleware-swap": _swap,
                   "middleware-move": _move_after_user, "middleware-merge": _merge,
-                  "middleware-include": _drop_include}[case]
+                  "middleware-include": _drop_include, "middleware-deadline": _later_deadline,
+                  "middleware-user-text": _other_user_text}[case]
         monkeypatch.setattr("hermes_cli.middleware.run_llm_execution_middleware", _middleware(change))
     elif case == "relay-intercept":
         from agent import relay_llm
@@ -1209,3 +1227,616 @@ def test_a_failed_storage_read_keeps_the_waiting_level_and_the_switch(chats, mon
         session_persistent.switch_on_command(chats.owner.runner, live.route, False)
 
     assert live.pending_reasoning == ("owner", "high") and not session_persistent.is_on(live)
+
+
+# ---- 8. append-only across turns ----------------------------------------------------------------
+
+
+T0 = datetime(2026, 3, 1, 9, 0, 0)
+
+
+@pytest.fixture
+def chat(chats, server, monkeypatch):
+    """Chat A on the relay with its switch on; ``run`` is one person's turn of an agent, admitted by the gateway
+    (gateway/session_persistent.py) and started at the given moment."""
+    from gateway.session_persistent import persistent_turn, switch_of
+
+    live = chats.owner.sessions[chats.a]
+    chats.route.model, chats.route.base_url = "gpt-7-relay", server.base_url
+    ctx = SimpleNamespace(source=live.source, mute_notification_reply=False, persist_user_display_kind=None,
+                          inbound_message_id=None)
+    chats.call('config.set', session_id=chats.a, key='persistent_reasoning', value=True)
+    starts = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return starts.pop(0) if starts else datetime.now(tz)
+
+    monkeypatch.setattr("agent.persistent_mode.datetime", Clock)
+
+    def run(agent, text, started, history=None):
+        starts[:] = [started]
+        with persistent_turn(SimpleNamespace(_ctx=ctx, _runner=chats.owner.runner), agent):
+            return agent.run_conversation(text, conversation_history=history)
+
+    return SimpleNamespace(run=run, switch=lambda: switch_of(live))
+
+
+def _user_text(item):
+    content = item.get("content")
+    return content if isinstance(content, str) else "".join(p.get("text", "") for p in content or ())
+
+
+def _shape(body):
+    """Each Persistent item in order, with what directly follows it: ``("mode", next)`` or ``(start, next)``,
+    ``next`` being the following user item's text or the following item's role / type."""
+    items, ours, out = body["input"], _added(body), []
+    for i, item in enumerate(items):
+        if any(item is o for o in ours):
+            text, after = item["content"][0]["text"], items[i + 1] if i + 1 < len(items) else {}
+            start = re.search(r"The task started at (.+?) UTC", text)
+            out.append(("mode" if text.startswith("<persistent_mode>") else start.group(1),
+                        _user_text(after) if after.get("role") == "user" else after.get("role") or after.get("type")))
+    return out
+
+
+def _stamp(moment):
+    return moment.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _extends(earlier, later):
+    """*later* re-sends *earlier* unchanged as its prefix: the whole input, the tools and the cache key."""
+    n = len(earlier["input"])
+    return (later["input"][:n] == earlier["input"] and later.get("tools") == earlier.get("tools")
+            and later.get("prompt_cache_key") == earlier.get("prompt_cache_key")
+            and later.get("instructions") == earlier.get("instructions"))
+
+
+def test_turn_two_re_sends_turn_one_as_its_prefix(chat, server, monkeypatch, tmp_path):
+    """(a) Two Persistent turns with different starts: turn 1's last request is the exact prefix of turn 2's
+    first, with the same tools and cache key; and again on an agent rebuilt from the stored history while the
+    switch stays on (the same ledger)."""
+    from hermes_state import SessionDB
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    (tmp_path / "turns").mkdir()
+    db = SessionDB(tmp_path / "turns" / "state.db")  # its own store, apart from the chat owner's
+    try:
+        server._script[:] = [Turn([Message("one")]), Turn([Message("two")]), Turn([Message("three")])]
+        agent = _agent(monkeypatch, base_url=server.base_url, persist=True, session_db=db, session_id="cache-a")
+        first = chat.run(agent, "build it", T0)
+        chat.run(agent, "and the tests", T0 + timedelta(hours=2), first["messages"])
+        one, two = server.main_requests()
+        assert _extends(one, two)
+        assert _shape(two) == [("mode", "developer"), (_stamp(T0), "build it"),
+                               (_stamp(T0 + timedelta(hours=2)), "and the tests")]
+
+        rebuilt = _agent(monkeypatch, base_url=server.base_url, persist=True, session_db=db, session_id="cache-a")
+        chat.run(rebuilt, "now ship it", T0 + timedelta(hours=5),
+                    db.get_messages_as_conversation("cache-a"))
+        three = server.main_requests()[-1]
+        assert _extends(two, three) and len(_shape(three)) == 4
+    finally:
+        db.close()
+
+
+def test_tool_rounds_and_retries_extend_the_previous_request(chat, server, monkeypatch):
+    """(b) Across two turns with a tool continuation and a retried attempt, every request's whole input is the
+    prefix of the next one's."""
+    from tests.fakes.providers.openai_responses import FunctionCall, HttpError, Message, Turn
+
+    server._script[:] = [Turn([FunctionCall("terminal", {})]), Turn([Message("first done")]),
+                         Turn([FunctionCall("terminal", {})]), HttpError(503, "upstream hiccup"),
+                         Turn([Message("second done")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    _tool_results(monkeypatch, agent)
+    first = chat.run(agent, "build it", T0)
+    second = chat.run(agent, "keep going", T0 + timedelta(minutes=30), first["messages"])
+
+    bodies = server.main_requests()
+    assert second["completed"] is True and len(bodies) == 5 and bodies[3] == bodies[4]
+    assert all(_extends(a, b) for a, b in itertools.pairwise(bodies))
+
+
+def test_keep_going_twice_and_an_undone_resend(chat, server, monkeypatch):
+    """(c) "keep going" twice, the second within the same second as the first: two anchors with two budgets
+    and one mode block. Undo and resend: the resent message is a new anchor with its own deadline, not the
+    undone one's."""
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    server._script[:] = [Turn([Message(f"reply {n}")]) for n in range(4)]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    t1, t2, t3 = T0, T0 + timedelta(minutes=10), T0 + timedelta(minutes=10, microseconds=500)
+    history = chat.run(agent, "build it", t1)["messages"]
+    history = chat.run(agent, "keep going", t2, history)["messages"]
+    undone = chat.run(agent, "keep going", t3, history)["messages"]
+    same_second = server.main_requests()[-1]
+    assert _shape(same_second) == [("mode", "developer"), (_stamp(t1), "build it"), (_stamp(t2), "keep going"),
+                                   (_stamp(t3), "keep going")]
+    assert _stamp(t2) == _stamp(t3) and len(_added(same_second)) == 4
+
+    t4 = T0 + timedelta(hours=1)
+    chat.run(agent, "keep going", t4, undone[:-2])  # the last exchange undone, the message resent
+    resent = server.main_requests()[-1]
+    assert _shape(resent) == [("mode", "developer"), (_stamp(t1), "build it"), (_stamp(t2), "keep going"),
+                              (_stamp(t4), "keep going")]
+
+
+def _summary(history, keep_from=None):
+    """A compaction of *history*: a summary exchange, then the rows from *keep_from* on."""
+    kept = history[keep_from:] if keep_from is not None else []
+    return [{"role": "user", "content": "[summary of earlier work]"},
+            {"role": "assistant", "content": "Noted."}, *kept]
+
+
+@pytest.mark.parametrize("case", ["all-anchors-gone", "some-surviving"])
+def test_compaction_between_turns_keeps_one_mode_block(chat, server, monkeypatch, case):
+    """(d) After a compaction dropped every earlier anchor, or only some: exactly one mode block, the current
+    turn's deadline before its message, and the next request extends it."""
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    server._script[:] = [Turn([Message(f"reply {n}")]) for n in range(4)]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    starts = [T0 + timedelta(hours=n) for n in range(4)]
+    history = chat.run(agent, "one", starts[0])["messages"]
+    history = chat.run(agent, "two", starts[1], history)["messages"]
+    second_user = max(i for i, m in enumerate(history) if m["role"] == "user")
+    compacted = _summary(history, None if case == "all-anchors-gone" else second_user)
+    history = chat.run(agent, "three", starts[2], compacted)["messages"]
+    after = server.main_requests()[-1]
+    chat.run(agent, "four", starts[3], history)
+    following = server.main_requests()[-1]
+
+    expected = [("mode", "developer"), (_stamp(starts[2]), "three")]
+    if case == "some-surviving":
+        expected = [("mode", "developer"), (_stamp(starts[1]), "two"), (_stamp(starts[2]), "three")]
+    assert _shape(after) == expected
+    assert _extends(after, following) and _shape(following) == [*expected, (_stamp(starts[3]), "four")]
+
+
+def test_compaction_that_absorbs_the_opening_message_rebases_once(chat, server, monkeypatch):
+    """(d) A mid-turn compaction that absorbs the turn's own opening message: one clean segment, the mode block
+    and this turn's budget right after the leading items, kept there for the rest of the turn and replayed
+    by the next turn, which extends it."""
+    from tests.fakes.providers.openai_responses import FunctionCall, Message, Turn
+
+    server._script[:] = [Turn([Message("first")]), Turn([FunctionCall("terminal", {})], input_tokens=18_000),
+                         Turn([FunctionCall("terminal", {})]), Turn([Message("done")]), Turn([Message("next")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    agent.context_compressor.context_length = 20_000
+    agent.context_compressor.threshold_tokens = 20_000
+    compactions = []
+
+    def big_tool_result(assistant_message, messages, effective_task_id, *_args, **_kwargs):
+        for tool_call in assistant_message.tool_calls:
+            messages.append({"role": "tool", "tool_call_id": tool_call.id,
+                             "content": "x" * (80_000 if not compactions else 10)})
+
+    monkeypatch.setattr(agent, "_execute_tool_calls", big_tool_result)
+    monkeypatch.setattr(agent, "_compress_context", lambda messages, system, **_k: compactions.append(1) or (
+        [{"role": "user", "content": "[summary of earlier work]"}], agent._cached_system_prompt))
+    history = chat.run(agent, "one", T0)["messages"]
+    t2 = T0 + timedelta(hours=1)
+    history = chat.run(agent, "long task", t2, history)["messages"]
+    chat.run(agent, "next", T0 + timedelta(hours=2), history)
+
+    _one, before, after, last, following = server.main_requests()
+    assert compactions and _shape(before)[-1] == (_stamp(t2), "long task")
+    head = [("mode", "developer"), (_stamp(t2), "[summary of earlier work]")]
+    assert _shape(after) == _shape(last) == head and _extends(after, last) and _extends(last, following)
+    assert _shape(following) == [*head, (_stamp(T0 + timedelta(hours=2)), "next")]
+
+
+def test_switching_off_drops_the_ledger_and_on_starts_a_fresh_one(chat, chats, server, monkeypatch):
+    """(e) After several Persistent turns, switching off drops the ledger: the next turn's request equals the
+    same request with every Persistent hook bypassed and nothing of the ledger is in the messages; switching
+    on again starts a fresh ledger (one budget)."""
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    agent = _agent(monkeypatch, base_url=server.base_url, session_id="switch-e")
+
+    def turn(text, history, started=T0):
+        server._script[:] = [Turn([Message(f"re: {text}")])]
+        return chat.run(agent, text, started, history)["messages"]
+
+    history = turn("one", None)
+    history = turn("two", history, T0 + timedelta(hours=1))
+    assert len(_added(server.main_requests()[-1])) == 3 and len(chat.switch().ledger.anchors) == 2
+    chats.call('config.set', session_id=chats.a, key='persistent_reasoning', value=False)
+    assert chat.switch().ledger.anchors == []
+    off = turn("three", history)
+    ordinary = server.main_requests()[-1]
+    with monkeypatch.context() as bypass:  # the same turn with every Persistent hook out of the way
+        for name in ("decorate_request", "settle_plan"):
+            bypass.setattr(f"agent.turn_api_request.{name}", lambda *a, **k: None)
+        bypass.setattr("agent.turn_request_assembly.take_provenance", lambda *a, **k: None)
+        bypass.setattr("agent.persistent_mode.mark_user_rows", lambda *a, **k: None)
+        turn("three", history)
+    assert server.main_requests()[-1] == ordinary and not _added(ordinary)
+    assert "_persistent_anchor" not in json.dumps(off) and "<persistent_mode>" not in json.dumps(off)
+
+    chats.call('config.set', session_id=chats.a, key='persistent_reasoning', value=True)
+    turn("four", off)
+    assert [(kind == "mode", after) for kind, after in _shape(server.main_requests()[-1])] == [
+        (True, "developer"), (False, "four")]
+
+
+def test_anchors_survive_a_notification_turn_a_fallback_and_the_iteration_summary(chat, server, monkeypatch):
+    """(f) An ordinary turn in between (a notification turn is never admitted), a mid-turn fallback request and
+    an iteration-limit summary are sent exactly as without Persistent, and the anchors survive all three."""
+    from tests.fakes.providers.openai_responses import FunctionCall, Message, Turn
+
+    agent = _agent(monkeypatch, base_url=server.base_url, max_iterations=3)
+    rounds = []
+
+    def toggle_fallback():  # the second request of the first turn goes out on a fallback
+        rounds.append(1)
+        agent._provider_fallback_active = len(rounds) == 1
+
+    _tool_results(monkeypatch, agent, after=toggle_fallback)
+    server._script[:] = [Turn([FunctionCall("terminal", {})]), Turn([FunctionCall("terminal", {})]),
+                         Turn([Message("one done")])]
+    history = chat.run(agent, "one", T0)["messages"]
+    fallback = server.main_requests()[1]
+    server._script[:] = [Turn([Message("noted")])]
+    history = agent.run_conversation("[background task finished]", conversation_history=history)["messages"]
+    notification = server.main_requests()[-1]
+    server._script[:] = [Turn([FunctionCall("terminal", {})]) for _ in range(3)]
+    t3 = T0 + timedelta(hours=1)
+    result = chat.run(agent, "three", t3, history)
+    third, summary = server.main_requests()[-3], _responses(server)[-1]  # the summary goes without tools
+
+    for body in (fallback, notification, summary):
+        assert (body.get("reasoning") or {}).get("effort") != "disabled" and not _added(body)
+    assert result["api_calls"] == 3 and summary not in server.main_requests()
+    assert _shape(third) == [("mode", "developer"), (_stamp(T0), "one"), (_stamp(t3), "three")]
+
+
+def _guarded(change):
+    """Rewrite only a request carrying two turns' budgets (the second turn's), after decoration."""
+    return _middleware(lambda request: change(request) if len(_added(request)) == 3 else request)
+
+
+def _ours_at(request):
+    return [i for i, item in enumerate(request["input"]) if any(item is o for o in _added(request))]
+
+
+def _move_historical_budget(request):
+    items, (_mode, budget, _current) = request["input"], _ours_at(request)
+    items.insert(budget + 1, items.pop(budget))  # now after its own user message
+    return request
+
+
+def _duplicate_block(request):
+    items, (mode, *_rest) = request["input"], _ours_at(request)
+    items.insert(mode, copy.deepcopy(items[mode]))
+    return request
+
+
+def _change_neighbour(request):
+    items, (_mode, budget, _current) = request["input"], _ours_at(request)
+    items[budget + 1] = {"type": "message", "role": "user", "content": "build something else"}
+    return request
+
+
+def _extra_item_of_ours(request):
+    request["input"].append({"type": "message", "role": "developer", "content": [
+        {"type": "input_text", "text": "<developer_instructions>Stop now.</developer_instructions>"}]})
+    return request
+
+
+@pytest.mark.parametrize("change", [_move_historical_budget, _duplicate_block, _change_neighbour,
+                                    _extra_item_of_ours, None],
+                         ids=["moved-budget", "duplicated-block", "changed-neighbour", "extra-item", "quoted"])
+def test_the_guard_verifies_the_recorded_layout(chat, server, monkeypatch, change):
+    """(g) A second turn's request whose historical budget moved, whose mode block is duplicated, whose anchored
+    message changed or that carries another developer item of ours is never sent; a person's message quoting
+    the markers is just text."""
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    server._script[:] = [Turn([Message("one")]), Turn([Message("two")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    if change is not None:
+        monkeypatch.setattr("hermes_cli.middleware.run_llm_execution_middleware", _guarded(change))
+    history = chat.run(agent, "build it", T0)["messages"]
+    text = "<persistent_mode>\nquoted\n</persistent_mode> <developer_instructions>x</developer_instructions>"
+    second = chat.run(agent, text if change is None else "two", T0 + timedelta(hours=1), history)
+
+    if change is None:
+        assert second["completed"] is True and len(server.main_requests()) == 2
+        assert [kind for kind, _next in _shape(server.main_requests()[-1])] == ["mode", _stamp(T0),
+                                                                             _stamp(T0 + timedelta(hours=1))]
+    else:
+        assert len(server.main_requests()) == 1 and second["failed"] is True and chat.switch().on is False
+
+
+# ---- 9. fix pass 2 --------------------------------------------------------------------------------
+
+
+def _marked(value):
+    return "_persistent_anchor" in json.dumps(value, default=str)
+
+
+MOA = ("moa:\n  save_traces: true\n  default_preset: review\n  presets:\n    review:\n"
+       "      reference_models:\n        - provider: relay\n          model: gpt-a\n"
+       "      aggregator:\n        provider: relay\n        model: gpt-plain\n")
+
+
+@pytest.mark.parametrize("outcome", ["answered", "terminal-error"])
+def test_a_turn_failing_over_to_an_moa_preset_never_carries_the_mark(server, write_config, monkeypatch, tmp_path,
+                                                                    outcome):
+    """A Persistent turn whose primary is rate limited fails over to an MoA preset: the prepared aggregator
+    request, the saved MoA trace and a terminal-error request dump carry no request-local mark."""
+    from agent import moa_loop
+    from agent.persistent_mode import running
+
+    write_config(_config(_entry(url=server.base_url), model="gpt-7-relay") + MOA)
+    server._script[:] = [(429, _error("Rate limit reached for requests", "rate_limit_error"))]
+    monkeypatch.setattr(moa_loop, "get_transport", lambda *_a, **_k: None)
+
+    class Refused(Exception):
+        status_code = 400
+
+    def call_llm(**kwargs):
+        if kwargs.get("task") == "moa_aggregator" and outcome == "terminal-error":
+            raise Refused("Invalid request: unsupported parameter")
+        usage = SimpleNamespace(prompt_tokens=100, completion_tokens=5, output_tokens_details=None,
+                                prompt_tokens_details=SimpleNamespace(cached_tokens=0, cache_write_tokens=0))
+        message = SimpleNamespace(content="advice", tool_calls=[])
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=usage,
+                               model="agg-model")
+
+    monkeypatch.setattr(moa_loop, "call_llm", call_llm)
+    prepared = []
+    from agent import turn_request_assembly
+    original = turn_request_assembly._prepare_moa_request
+    monkeypatch.setattr(turn_request_assembly, "_prepare_moa_request",
+                        lambda *a: prepared.append(original(*a)) or prepared[-1])
+    agent = _agent(monkeypatch, base_url=server.base_url, session_id="moa-failover",
+                   fallback_model={"provider": "moa", "model": "review"})
+    turn, _switch = _turn()
+    with running(agent, turn):
+        agent.run_conversation("go")
+
+    assert _responses(server)[0]["reasoning"]["effort"] == "disabled" and agent.provider == "moa"
+    assert prepared and not _marked(prepared)
+    written = [path for path in tmp_path.rglob("*") if path.is_file() and (
+        "moa-traces" in path.parts or path.name.startswith("request_dump_"))]
+    assert written and not any("_persistent_anchor" in path.read_text(errors="replace") for path in written)
+
+
+def test_observers_estimates_and_the_payload_builder_never_see_the_mark(server, monkeypatch):
+    """On the primary and on a fallback request of another transport: the message list handed to the
+    ``pre_api_request`` observers, to the rough estimate and to ``_build_api_kwargs`` carries no mark, while the
+    primary's requests are still Persistent with the anchored layout."""
+    from agent import model_metadata, turn_api_request
+    from agent.persistent_mode import running
+    from tests.fakes.providers.openai_responses import FakeResponsesServer, FunctionCall, Turn
+
+    seen = []
+    hook, estimate = turn_api_request._fire_pre_api_request_hook, model_metadata.estimate_messages_tokens_rough
+    monkeypatch.setattr(turn_api_request, "_fire_pre_api_request_hook",
+                        lambda agent, kwargs, api_messages, *a, **k: seen.append(("hook", api_messages)) or hook(
+                            agent, kwargs, api_messages, *a, **k))
+    monkeypatch.setattr(model_metadata, "estimate_messages_tokens_rough",
+                        lambda messages, *a, **k: seen.append(("estimate", messages)) or estimate(messages, *a, **k))
+    server._script[:] = [Turn([FunctionCall("terminal", {})]),
+                         (429, _error("Rate limit reached for requests", "rate_limit_error"))]
+    with FakeResponsesServer() as fallback:
+        agent = _agent(monkeypatch, base_url=server.base_url, fallback_model={
+            "provider": "custom", "model": "fallback-model", "base_url": fallback.base_url, "api_key": "sk-fb"})
+        _tool_results(monkeypatch, agent)
+        build = agent._build_api_kwargs
+        monkeypatch.setattr(agent, "_build_api_kwargs",
+                            lambda *a, **k: seen.append(("build", (a, k))) or build(*a, **k))
+        turn, _switch = _turn()
+        with running(agent, turn):
+            result = agent.run_conversation("go")
+        on_fallback = [r for r in fallback.requests if r["path"].rstrip("/").endswith("/chat/completions")]
+
+    first = _responses(server)[0]
+    assert result["completed"] is True and on_fallback and agent.api_mode == "chat_completions"
+    assert first["reasoning"]["effort"] == "disabled" and _shape(first)[-1][1] == "go"
+    assert {kind for kind, _messages in seen} == {"hook", "estimate", "build"}
+    assert not [kind for kind, messages in seen if _marked(messages)]
+
+
+def test_switching_on_over_ordinary_history_keeps_the_ordinary_prefix(chat, chats, server, monkeypatch):
+    """Two ordinary turns, then the switch goes on: the first Persistent request repeats the last ordinary
+    request byte for byte, and the mode block and budget come only before the new message."""
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    server._script[:] = [Turn([Message(f"reply {n}")]) for n in range(3)]
+    agent = _agent(monkeypatch, base_url=server.base_url, session_id="switch-on-late")
+    chats.call('config.set', session_id=chats.a, key='persistent_reasoning', value=False)
+    history = chat.run(agent, "one", T0)["messages"]
+    history = chat.run(agent, "two", T0, history)["messages"]
+    ordinary = server.main_requests()[-1]
+    chats.call('config.set', session_id=chats.a, key='persistent_reasoning', value=True)
+    chat.run(agent, "three", T0 + timedelta(hours=1), history)
+    first = server.main_requests()[-1]
+
+    n = len(ordinary["input"])
+    assert not _added(ordinary)
+    assert json.dumps(first["input"][:n]) == json.dumps(ordinary["input"])
+    assert first["input"][n]["role"] == "assistant"  # the ordinary reply, then this turn's items
+    assert _shape(first) == [("mode", "developer"), (_stamp(T0 + timedelta(hours=1)), "three")]
+
+
+def test_an_anchor_hidden_from_one_request_is_replayed_unchanged_in_the_next(chat, server, monkeypatch):
+    """A request-only selection leaves the first turn out of one request: its budget is skipped there, not
+    dropped, and the next request carries it again exactly as before."""
+    from agent import conversation_loop
+    from tests.fakes.providers.openai_responses import FunctionCall, Message, Turn
+
+    server._script[:] = [Turn([Message("one done")]), Turn([FunctionCall("terminal", {})]), Turn([Message("done")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    _tool_results(monkeypatch, agent)
+    history = chat.run(agent, "one", T0)["messages"]
+    select, hide = conversation_loop._apply_context_engine_selection, [True]
+
+    def without_turn_one(agent, api_messages, messages, incoming, **kwargs):
+        selected = select(agent, api_messages, messages, incoming, **kwargs)
+        if hide and hide.pop():
+            first = next(i for i, m in enumerate(selected) if m.get("role") == "user")
+            return [*selected[:first], *selected[first + 2:]]  # turn one's message and reply, this request only
+        return selected
+
+    monkeypatch.setattr(conversation_loop, "_apply_context_engine_selection", without_turn_one)
+    t2 = T0 + timedelta(hours=1)
+    chat.run(agent, "two", t2, history)
+    one, hidden, back = server.main_requests()
+
+    assert _shape(hidden) == [("mode", "developer"), (_stamp(t2), "two")]
+    assert _shape(back) == [("mode", "developer"), (_stamp(T0), "one"), (_stamp(t2), "two")]
+    assert _added(back)[:2] == _added(one) and _extends(one, back)
+
+
+# ---- 10. fix pass 3 -------------------------------------------------------------------------------
+
+
+OVERFLOW = _error("This model's maximum context length is 272000 tokens. However, your messages resulted in "
+                  "300000 tokens.")
+
+
+def _deferred_on_overflow(agent, monkeypatch):
+    """An overflowing request's recovery compression is transiently blocked: the turn ends deferred, its user
+    row kept with no reply, and the switch stays on."""
+    monkeypatch.setattr(agent, "_compress_context", lambda messages, system, **_k: (messages, system))
+    monkeypatch.setattr("agent.turn_overflow.compression_blocked_transiently", lambda agent: True)
+
+
+def _budget_text(body, start):
+    """The text of the budget item that names *start*, which must name its deadline (start + 86400 s) too."""
+    text = next(item["content"][0]["text"] for item in _added(body) if f"started at {start} UTC" in
+                item["content"][0]["text"])
+    deadline = _stamp(datetime.strptime(start, "%Y-%m-%d %H:%M:%S") + timedelta(seconds=86400))
+    assert text.endswith(f"The task started at {start} UTC. The task deadline is {deadline} UTC.")
+    return text
+
+
+def _before_budget(body, start):
+    """The items before the budget that names *start*."""
+    items = body["input"]
+    at = next(i for i, item in enumerate(items) if any(item is o for o in _added(body))
+              and f"started at {start} UTC" in item["content"][0]["text"])
+    return json.dumps(items[:at])
+
+
+def test_a_new_message_merged_into_an_unanswered_one_carries_its_own_budget(chat, server, monkeypatch):
+    """A Persistent opening request overflows and the turn is deferred, its message left unanswered; the next
+    message is merged into that row, which keeps the earlier uid. The new turn's own start and deadline sit
+    right before the merged message, the deferred turn's budget is gone, one mode block, everything before it
+    byte for byte as before, and the turn's tool round extends the request."""
+    from tests.fakes.providers.openai_responses import FunctionCall, Message, Turn
+
+    server._script[:] = [Turn([Message("zero done")]), (400, OVERFLOW), Turn([FunctionCall("terminal", {})]),
+                         Turn([Message("done")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    _tool_results(monkeypatch, agent)
+    _deferred_on_overflow(agent, monkeypatch)
+    t1, t2 = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    history = chat.run(agent, "zero", T0)["messages"]
+    deferred = chat.run(agent, "one", t1, history)
+    assert deferred.get("compression_deferred") and deferred["messages"][-1]["role"] == "user"
+    chat.run(agent, "two", t2, deferred["messages"])
+
+    _zero, overflowed, merged, tool_round = server.main_requests()
+    assert _shape(merged) == [("mode", "developer"), (_stamp(T0), "zero"), (_stamp(t2), "one\n\ntwo")]
+    assert f"started at {_stamp(t1)}" not in json.dumps(merged) and chat.switch().on is True
+    assert _before_budget(merged, _stamp(t2)) == _before_budget(overflowed, _stamp(t1))
+    assert _budget_text(merged, _stamp(t2)) and _extends(merged, tool_round)
+
+
+def test_each_new_turn_on_the_same_opening_message_takes_its_place(chat, server, monkeypatch):
+    """The same message resent by new turns at later times while it stays unanswered (each merged into the one
+    row, same uid): every turn's budget replaces the previous one at the same place, and the items before it
+    stay byte-identical."""
+    from tests.fakes.providers.openai_responses import Message, Turn
+
+    server._script[:] = [Turn([Message("zero done")]), (400, OVERFLOW), (400, OVERFLOW), Turn([Message("done")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    _deferred_on_overflow(agent, monkeypatch)
+    starts = [T0 + timedelta(hours=n) for n in range(4)]
+    history = chat.run(agent, "zero", starts[0])["messages"]
+    for start in starts[1:]:
+        history = chat.run(agent, "one", start, history)["messages"]
+
+    requests = server.main_requests()[1:]
+    for body, start in zip(requests, starts[1:]):
+        assert [kind for kind, _after in _shape(body)] == ["mode", _stamp(starts[0]), _stamp(start)]
+        assert _budget_text(body, _stamp(start))
+    assert len({_before_budget(body, _stamp(start)) for body, start in zip(requests, starts[1:])}) == 1
+    assert _shape(requests[-1])[-1] == (_stamp(starts[3]), "one\n\none\n\none")
+
+
+# ---- 11. fix pass 4 -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("middle", ["build it", "keep going"])
+def test_the_opening_row_is_the_one_that_holds_this_turns_message(chat, server, monkeypatch, middle):
+    """Turn A "keep going" is answered; turn B (*middle*) is deferred by an overflow, unanswered; turn C
+    "keep going" is merged into B's row, which keeps B's uid. C's own start and deadline sit right before the
+    merged message, not before A's identical text; A's budget is byte for byte what A's own request carried;
+    B's is gone; one mode block; C's tool round extends the request."""
+    from tests.fakes.providers.openai_responses import FunctionCall, Message, Turn
+
+    server._script[:] = [Turn([Message("a done")]), (400, OVERFLOW), Turn([FunctionCall("terminal", {})]),
+                         Turn([Message("done")])]
+    agent = _agent(monkeypatch, base_url=server.base_url)
+    _tool_results(monkeypatch, agent)
+    _deferred_on_overflow(agent, monkeypatch)
+    t1, t2 = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    history = chat.run(agent, "keep going", T0)["messages"]
+    deferred = chat.run(agent, middle, t1, history)
+    assert deferred.get("compression_deferred") and deferred["messages"][-1]["role"] == "user"
+    chat.run(agent, "keep going", t2, deferred["messages"])
+
+    a, _deferred, merged, tool_round = server.main_requests()
+    assert _shape(merged) == [("mode", "developer"), (_stamp(T0), "keep going"),
+                              (_stamp(t2), f"{middle}\n\nkeep going")]
+    assert _budget_text(merged, _stamp(T0)) == _budget_text(a, _stamp(T0))
+    assert _budget_text(merged, _stamp(t2)) and f"started at {_stamp(t1)}" not in json.dumps(merged)
+    assert _extends(merged, tool_round)
+
+
+def test_an_ordinary_turn_is_untouched_by_the_opening_lookup(chats, chat, server, monkeypatch, tmp_path):
+    """With the switch off, the stored rows (uids included, where present) and the requests of two turns are
+    the same as with every Persistent hook bypassed."""
+    from hermes_state import SessionDB
+    from tests.fakes.providers.openai_responses import FunctionCall, Message, Turn
+
+    chats.call('config.set', session_id=chats.a, key='persistent_reasoning', value=False)
+    uids = iter(range(1000))
+    monkeypatch.setattr("agent.message_metadata.mint_uid", lambda: f"uid-{next(uids):04d}")
+
+    def run(folder):
+        (tmp_path / folder).mkdir()
+        db = SessionDB(tmp_path / folder / "state.db")
+        try:
+            server._script[:] = [Turn([FunctionCall("terminal", {})]), Turn([Message("one")]), Turn([Message("two")])]
+            agent = _agent(monkeypatch, base_url=server.base_url, persist=True, session_db=db, session_id="ordinary")
+            _tool_results(monkeypatch, agent)
+            history = chat.run(agent, "build it", T0)["messages"]
+            chat.run(agent, "keep going", T0, history)
+            # The store mints its own rows' uids at write time: compare those by presence only.
+            rows = [{**{k: m.get(k) for k in ("role", "content", "_absorbed_message_uids")}, "message_uid":
+                     m["message_uid"] if str(m.get("message_uid")).startswith("uid-") else bool(m.get("message_uid"))}
+                    for m in db.get_messages_as_conversation("ordinary")]
+        finally:
+            db.close()
+        sent = json.dumps(server.main_requests()[-3:])
+        return rows, re.sub(r'"(call|fc|msg|resp)_[0-9a-zA-Z_]+"', '"id"', sent)  # the fake mints these per run
+
+    with_hooks = run("real")
+    with monkeypatch.context() as bypass:
+        for target in ("agent.persistent_mode.note_incoming", "agent.persistent_mode.mark_user_rows",
+                       "agent.turn_request_assembly.take_provenance", "agent.turn_api_request.decorate_request",
+                       "agent.turn_api_request.settle_plan"):
+            bypass.setattr(target, lambda *a, **k: None)
+        uids = iter(range(1000))
+        without_hooks = run("bypassed")
+
+    assert with_hooks == without_hooks
+    assert [row["message_uid"] for row in with_hooks[0] if row["role"] == "user"] == ["uid-0000", "uid-0001"]

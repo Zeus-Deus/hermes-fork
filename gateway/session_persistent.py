@@ -7,7 +7,9 @@ messaging handler run by ``slash.exec``); an ordinary level, an applied model pi
 it off (``session_mutations``, ``slash_commands_model``). Every change bumps the switch's generation, so a
 slow switch-on never lands over a later change and a failing turn turns off only the selection it ran under.
 Never written to config.yaml or the session store: an official build has nothing to read back, and a
-gateway restart turns it off. The chat's ordinary effort stays underneath, unchanged.
+gateway restart turns it off. The chat's ordinary effort stays underneath, unchanged. While it stays on, the
+switch also holds the chat's ledger (what its Persistent requests replay, agent/persistent_mode.py); every
+change replaces the ledger, so nothing of it outlives the selection it was built under.
 """
 import asyncio
 from contextlib import contextmanager
@@ -15,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 
+from agent.persistent_mode import PersistentLedger
 from persistence.core.errors import AuthorityRefusal
 
 KEY = 'persistent_reasoning'
@@ -33,6 +36,7 @@ SUPERSEDED = 'Persistent mode was changed again while this request ran; that lat
 class PersistentSwitch:
     on: bool = False
     generation: int = 0
+    ledger: PersistentLedger = field(default_factory=PersistentLedger, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def set(self, on, *, unless_changed_since=None):
@@ -41,7 +45,7 @@ class PersistentSwitch:
         with self._lock:
             if unless_changed_since is not None and self.generation != unless_changed_since:
                 return False
-            self.on, self.generation = bool(on), self.generation + 1
+            self.on, self.generation, self.ledger = bool(on), self.generation + 1, PersistentLedger()
             return True
 
 
@@ -231,7 +235,10 @@ def persistent_turn(turn, agent):
     chosen = None
     if is_on(live) and not getattr(agent, '_pre_agent_fallback', False) and _persons_turn(turn):
         switch = switch_of(live)
-        generation = switch.generation
-        chosen = PersistentTurn(switch_off=lambda: switch.set(False, unless_changed_since=generation))
+        with switch._lock:  # admitted only under a selection that is on, with exactly that selection's ledger
+            on, generation, ledger = switch.on, switch.generation, switch.ledger
+        if on:
+            chosen = PersistentTurn(switch_off=lambda: switch.set(False, unless_changed_since=generation),
+                                    ledger=ledger)
     with running(agent, chosen):
         yield

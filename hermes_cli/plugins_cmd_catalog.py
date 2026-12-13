@@ -14,7 +14,6 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -582,7 +581,7 @@ class RepinResult(NamedTuple):
 # Surfaces a re-pin can widen without the user seeing a diff: each is a list of identifiers the
 # new manifest adds (``desktop`` = a Desktop half appeared). Compared as sets — removals are not consent events.
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
-                   "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
+                   "python_dependencies": "Python dependencies to install", "desktop": "Desktop UI half",
                    "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
 
 
@@ -652,28 +651,20 @@ def repin_catalog_plugin(
     *,
     interactive: bool = False,
     consent_cb=None,
+    inspected_sha: str | None = None,
+    approved_delta: dict[str, list[str]] | None = None,
 ) -> RepinResult:
     """Re-pin a catalog install to the current catalog SHA (never ``git pull``).
 
-    Publication stays PM-owned and recoverable. Untracked/ignored user files are copied into the
-    staged replacement before publication; tracked edits are backed up under
-    ``<HERMES_HOME>/plugins-backup/<name>-<sha8>/``. A manifest rename moves the selection and removes
-    the stale directory.
-
-    A pin that widens the plugin (new tools, hooks, Python deps, host capabilities or a Desktop half)
-    is a new grant. ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
-    :class:`RepinConsentRequired` with the installed tree untouched. The immutable catalog pin is
-    previewed separately because the PM update transaction owns and publishes its own staged clone.
+    PM publishes the staged clone and user files atomically. Widening requires ``consent_cb``;
+    only an exact pin and delta reviewed by Desktop can also authorize dependency preparation.
+    CLI callers still confirm Python requirements separately.
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
-        _clone_plugin_repo,
         _plugins_dir,
         _read_install_metadata,
         _read_manifest,
-        _read_manifest_for_install,
-        _resolve_git_url,
-        _resolve_subdir_within,
     )
 
     catalog_name = str(sidecar["catalog_name"])
@@ -698,24 +689,20 @@ def repin_catalog_plugin(
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
     installed_surface = plugin_surface(_read_manifest(target), target)
 
-    def _consent_gate(manifest: dict, tree: Path) -> None:
-        delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
-        if delta and not (consent_cb is not None and consent_cb(delta)):
-            raise RepinConsentRequired(catalog_name, entry.sha, delta)
-
-    # The catalog pin is immutable. Preview it before PM begins publication so a widened surface can
-    # be declined without touching the live tree or writing a backup; update_plugin clones the same pin
-    # again and owns validation, dependency preparation, metadata and code publication as one handoff.
-    with tempfile.TemporaryDirectory(prefix=".repin-preview-", dir=_plugins_dir()) as preview_tmp:
-        preview_root = Path(preview_tmp) / "plugin"
-        git_url, subdir = _resolve_git_url(entry.install_identifier)
-        _clone_plugin_repo(preview_root, git_url, entry.sha)
-        preview_target = _resolve_subdir_within(preview_root, subdir) if subdir else preview_root
-        _consent_gate(_read_manifest_for_install(preview_target), preview_target)
-
     # Outside the plugins dir: the discovery scanners recurse into every subdirectory there.
     backup = _plugins_dir().parent / "plugins-backup" / f"{target.name}-{old_sha8}"
-    _stash_local_files(target, modified, backup)
+
+    def _consent_gate(manifest: dict, tree: Path) -> tuple[str, ...]:
+        # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
+        # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
+        delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
+        if approved_delta is not None and (entry.sha != inspected_sha or delta != approved_delta):
+            raise PluginOperationError("The reviewed plugin update changed. Check for updates again.")
+        if delta and not (consent_cb is not None and consent_cb(delta)):
+            raise RepinConsentRequired(catalog_name, entry.sha, delta)
+        _stash_local_files(target, modified, backup)
+        return tuple(delta.get("python_dependencies", ())) if approved_delta is not None else ()
+
     from hermes_cli.plugins_transaction import update_plugin
 
     scan_notes: list[str] = []
@@ -724,6 +711,7 @@ def repin_catalog_plugin(
         catalog_entry=entry,
         interactive=interactive,
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
+        surface_gate=_consent_gate,
         scan_notes=scan_notes,
     )
     matches = []

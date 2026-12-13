@@ -8,7 +8,7 @@ import {
   DropdownMenuSubTrigger
 } from '@/components/ui/dropdown-menu'
 
-import { type DaybreakControl, type FastControl, ModelEditSubmenu } from './model-edit-submenu'
+import { type DaybreakControl, type FastControl, ModelEditSubmenu, type PersistentControl } from './model-edit-submenu'
 
 // Radix calls these on open; jsdom doesn't implement them.
 beforeAll(() => {
@@ -33,6 +33,7 @@ function renderSubmenu(opts: {
   isActive?: boolean
   onSelectModel?: (model: string) => void
   onSetOptions: (patch: { effort?: string; fast?: boolean }) => void
+  persistent?: PersistentControl
   reasoning: boolean
   serviceTier?: string
   ultrafastSupported?: boolean
@@ -53,6 +54,7 @@ function renderSubmenu(opts: {
             model="m1"
             onSelectModel={opts.onSelectModel ?? vi.fn()}
             onSetOptions={opts.onSetOptions}
+            persistent={opts.persistent}
             provider="p1"
             reasoning={opts.reasoning}
             serviceTier={opts.serviceTier}
@@ -221,5 +223,38 @@ describe('the effort radio', () => {
     })
     const checked = screen.getAllByRole('menuitemradio').filter(row => row.getAttribute('aria-checked') === 'true')
     expect(checked.map(row => row.textContent)).toEqual(['Low'])
+  })
+})
+
+describe('the Persistent switch', () => {
+  it('appears with the effort options only when the chat is offered it, and reports the flip', () => {
+    const set = vi.fn()
+    renderSubmenu({
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      persistent: { on: false, set },
+      reasoning: true
+    })
+
+    const toggle = screen.getByRole('switch', { name: 'Persistent' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect(set).toHaveBeenCalledWith(true)
+    // The ordinary level stays offered underneath.
+    expect(screen.getAllByRole('menuitemradio')).toHaveLength(7)
+    cleanup()
+
+    renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions: vi.fn(), reasoning: true })
+    expect(screen.queryByRole('switch', { name: 'Persistent' })).toBeNull()
+    cleanup()
+
+    // A model without ordinary reasoning keeps a switch that is on reachable, to turn it off.
+    renderSubmenu({
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      persistent: { on: true, set },
+      reasoning: false
+    })
+    expect(screen.getByRole('switch', { name: 'Persistent' }).getAttribute('aria-checked')).toBe('true')
   })
 })

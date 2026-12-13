@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
+from agent.persistent_mode import decorate_request
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
@@ -115,11 +116,12 @@ def _fire_pre_api_request_hook(
 def build_request_payload(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, api_call_count: Any, api_request_id: Any, effective_task_id: Any,
-    turn_id: Any,
+    turn_id: Any, main_turn: bool = False,
 ) -> ApiRequestBuild:
     """The provider payload through the LLM request middleware, with no turn hook fired: the
     turn loop's :func:`build_api_request` and off-turn side requests (``ctx.side_question``,
-    which reports through ``pre/post_auxiliary_call``) share it."""
+    which reports through ``pre/post_auxiliary_call``) share it. Only the turn loop's own requests
+    (``main_turn``) can be Persistent (agent/persistent_mode.py)."""
     from agent.conversation_loop import _redecorate_prompt_cache_for_provider
 
     # The real request about to go out refreshes the cache entry itself.
@@ -144,6 +146,8 @@ def build_request_payload(
         api_kwargs = agent._build_api_kwargs(api_messages)
     else:
         api_kwargs = agent._build_api_kwargs(api_messages, tools_for_api=tools_for_api)
+    if main_turn:
+        decorate_request(agent, api_kwargs)
     # Messages were scrubbed above; this walk covers the rest of the payload (tool descriptions,
     # extra_body, kwargs strings) — see sanitize_outbound_kwargs for the #50959 rationale.
     sanitize_outbound_kwargs(agent, api_kwargs)
@@ -196,7 +200,7 @@ def build_api_request(
     built = build_request_payload(
         agent, api_messages=api_messages, _moa_prepared_request=_moa_prepared_request,
         tools_for_api=tools_for_api, system_message=system_message, api_call_count=api_call_count,
-        api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
+        api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id, main_turn=True,
     )
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)

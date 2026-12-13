@@ -386,6 +386,9 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
         if operation == 'rewind' and owns_projection:
             authority.runner._evict_cached_agent(live.route)
         if applied:
+            if operation in {'model', 'reasoning', 'reset'}:  # ends Persistent; an exact replay does not
+                from gateway.session_persistent import turn_off
+                turn_off(live)
             live.event_stream.publish(ref.session_id, result, event_type='session.updated')
             from gateway.session_local_mcp import announce_tools_changed
             announce_tools_changed(live, ref.session_id, result)

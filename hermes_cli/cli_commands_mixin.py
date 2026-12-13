@@ -31,6 +31,7 @@ from session_rules.session_ids import new_session_id as mint_session_id
 from agent.i18n import t
 from agent.message_metadata import message_identity
 from agent.turn_context import extract_api_content_sidecar
+from hermes_cli import cli_persistent
 from hermes_cli.cli_agent_setup_mixin import _gateway_open, _retire_agent
 from hermes_cli.cli_commands_session_tools import (
     CLICommandsSessionToolsMixin, _TTYBuf, _accent, _accent_line, _command_arg, _cp, _dim,
@@ -1734,6 +1735,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
                      if rc.get("enabled") is False else effort_display_label(rc.get("effort", "medium"), *_route))
+            if cli_persistent.is_on(self):  # the chat's gateway switch replaces the effort on the wire
+                level = f"Persistent ({level} underneath)"
             display_state = _t("reasoning.display_on") if self.show_reasoning else _t("reasoning.display_off")
             full_state = (_t("reasoning.full_state_full") if getattr(self, "reasoning_full", False)
                           else _t("reasoning.full_state_clamped"))
@@ -1741,6 +1744,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                        _accent_line(_t("reasoning.display_line", display=display_state, full=full_state)),
                        _dim_line(_t("reasoning.usage", levels="|".join(_levels))))
         arg, explicit_global = _split_scope_flags(raw)
+        if arg.lower() == cli_persistent.WORD:  # the chat's switch, never an effort value
+            return _cp(_accent_line(cli_persistent.switch_on(self, explicit_global)))
         toggle = _REASONING_TOGGLES.get(arg)
         if toggle is not None:  # display show/hide or full/clamp recap toggle
             attr, value, headline_key, note_key = toggle
@@ -1764,6 +1769,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                        _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))),
                        _dim_line(_t("reasoning.valid_display")),
                        _dim_line(_t("reasoning.valid_scope")))
+        cli_persistent.switch_off(self)  # an ordinary level ends Persistent mode
         self.reasoning_config = parsed
         self._reasoning_user_set = True  # the rebuilt gateway agent commits it to the session
         _retire_agent(self)  # Force agent re-init with new reasoning config

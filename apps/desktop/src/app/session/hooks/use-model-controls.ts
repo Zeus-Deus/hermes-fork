@@ -2,7 +2,7 @@ import type { ModelOptionsResult } from '@hermes/shared'
 import { type QueryClient } from '@tanstack/react-query'
 import { useCallback, useRef } from 'react'
 
-import type { ModelSelection } from '@/app/shell/model-menu-panel'
+import type { ModelPickOutcome, ModelSelection } from '@/app/shell/model-menu-panel'
 import { getGlobalModelInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isBusySessionModelSwitch } from '@/lib/gateway-rpc'
@@ -546,6 +546,7 @@ export function useModelControls({
       // (not the runtime display) and applies it as that session's override.
       if (!liveSessionId) {
         bumpModelPickEpoch(modelPickKey('draft', cacheOwnerConnectionId, liveGatewayProfile))
+        selection.settled?.('applied')
 
         return true
       }
@@ -555,7 +556,10 @@ export function useModelControls({
       const pickToken = beginModelPick(pickKey, before, readSnapshot(), baseRevision)
       pending(true)
 
-      const handleApplied = (token: number, result?: ModelSwitchResponse) => {
+      // The ledger's verdict on an applied reply: still this surface's pick (unless only queued for the next
+      // turn), or overtaken by a newer one.
+      const handleApplied = (token: number, result?: ModelSwitchResponse): ModelPickOutcome => {
+        const applied = result?.deferred ? 'deferred' : 'applied'
         const receipt = receiptFromSwitchResult(selection, result)
 
         const settlement = settleModelPick(pickKey, token, true, {
@@ -586,13 +590,13 @@ export function useModelControls({
               receipt?.revision
             )
 
-            return
+            return applied
           }
 
           retireModelPickEpoch(pickKey, token)
           clearReconciledPickRoute(pickKey, token)
 
-          return
+          return 'superseded'
         }
 
         noteReconciledPickRoute(
@@ -620,6 +624,8 @@ export function useModelControls({
         }
 
         cacheSelection(settlement.provider, settlement.model)
+
+        return applied
       }
 
       // Settle an unapplied pick: leave newer server state intact on `overtaken`,
@@ -729,6 +735,8 @@ export function useModelControls({
           const { restored } = handleUnapplied(pickToken)
 
           if (!restored) {
+            selection.settled?.('superseded')
+
             return false
           }
 
@@ -738,10 +746,14 @@ export function useModelControls({
           // above, but a dialog for a pick they abandoned would only offer to
           // undo the one they are making now.
           if (!restored.repaintUi) {
+            selection.settled?.('superseded')
+
             return false
           }
 
           let retryToken: null | number = null
+          // The dialog's final word, for a caller that continues after the pick (Persistent).
+          let confirmed: ModelPickOutcome = 'superseded'
           // ONE shared applier for guarded switches (#95293): the same
           // confirm flow the Bots editor routes through — never fork this
           // logic per surface.
@@ -778,7 +790,7 @@ export function useModelControls({
             requestConfirmed: () => requestSwitch(true),
             finish: confirmedResult => {
               if (retryToken !== null) {
-                handleApplied(retryToken, confirmedResult)
+                confirmed = handleApplied(retryToken, confirmedResult)
               }
 
               finishSwitch(confirmedResult, retryToken ?? pickToken)
@@ -803,13 +815,14 @@ export function useModelControls({
                 return 'confirmed'
               }
             }
-          })
+          }).then(applied => selection.settled?.(applied ? confirmed : 'refused'))
 
           return false
         }
 
-        handleApplied(pickToken, result)
+        const verdict = handleApplied(pickToken, result)
         finishSwitch(result, pickToken)
+        selection.settled?.(verdict)
 
         return true
       } catch (err) {
@@ -820,6 +833,7 @@ export function useModelControls({
         // path — they answer `deferred`.
         if (isBusySessionModelSwitch(err)) {
           handleApplied(pickToken)
+          selection.settled?.('deferred') // kept for the next turn, not applied now
 
           return true
         }
@@ -838,6 +852,8 @@ export function useModelControls({
         if (!abandoned && !isConfirmedRouteTimeout(confirmedSameRoute, err)) {
           notifyError(err, copy.modelSwitchFailed)
         }
+
+        selection.settled?.('refused')
 
         return false
       }

@@ -1276,3 +1276,72 @@ describe('large-context (-900k) siblings', () => {
     expect($favoriteModels.get()).toEqual([])
   })
 })
+
+// Persistent is offered on any row whose endpoint catalog lists it (`persistent_models` on the provider row,
+// hermes_cli/inventory.py), like Fast and the 900K toggle; on the chat's current row the owner's word decides.
+describe('Persistent on a model row', () => {
+  const relay = {
+    capabilities: { 'gpt-a': { fast: false, reasoning: true }, 'gpt-b': { fast: false, reasoning: true } },
+    models: ['gpt-a', 'gpt-b'],
+    name: 'Relay',
+    persistent_models: ['gpt-a'],
+    slug: 'relay'
+  }
+
+  const optionsSwitch = async (model: string) => {
+    const name = modelDisplayParts(model).name
+    await screen.findByText(name)
+    const row = screen.getByText(name).closest('[data-slot="dropdown-menu-sub-trigger"]')!
+
+    fireEvent.pointerMove(row, { pointerType: 'mouse' })
+    await waitFor(() => expect(row.getAttribute('data-state')).toBe('open'))
+    await screen.findByText('Effort')
+
+    return screen.queryByRole('switch', { name: 'Persistent' })
+  }
+
+  it('shows an off switch on another model that offers it, and ON picks that model with Persistent', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [relay] })
+    const selectWithPersistent = vi.fn()
+    const select = renderMenu({ model: 'gpt-b', provider: 'relay' }, { selectWithPersistent })
+
+    const toggle = (await optionsSwitch('gpt-a'))!
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect(selectWithPersistent).toHaveBeenCalledWith('gpt-a', 'relay')
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('shows nothing on a model that does not offer it', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [relay] })
+    renderMenu({ model: 'gpt-a', provider: 'relay' }, { selectWithPersistent: vi.fn() })
+
+    expect(await optionsSwitch('gpt-b')).toBeNull()
+  })
+
+  it('shows nothing on any row of an official or older gateway, which does not publish the list', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [{ ...relay, persistent_models: undefined }] })
+    renderMenu({ model: 'gpt-b', provider: 'relay' }, { selectWithPersistent: vi.fn() })
+
+    expect(await optionsSwitch('gpt-a')).toBeNull()
+  })
+
+  it("keeps the current row on the owner's word alone, whatever the catalog says", async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [relay] })
+    renderMenu({ model: 'gpt-a', provider: 'relay' }, { selectWithPersistent: vi.fn() })
+
+    expect(await optionsSwitch('gpt-a')).toBeNull() // the owner said null (not offered on this route)
+  })
+
+  it("shows the owner's switch on the current row as before", async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [relay] })
+    const set = vi.fn()
+    renderMenu({ model: 'gpt-a', provider: 'relay' }, { persistent: { on: true, set }, selectWithPersistent: vi.fn() })
+    const toggle = (await optionsSwitch('gpt-a'))!
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    expect(set).toHaveBeenCalledWith(false)
+  })
+})

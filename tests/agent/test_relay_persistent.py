@@ -1840,3 +1840,77 @@ def test_an_ordinary_turn_is_untouched_by_the_opening_lookup(chats, chat, server
 
     assert with_hooks == without_hooks
     assert [row["message_uid"] for row in with_hooks[0] if row["role"] == "user"] == ["uid-0000", "uid-0001"]
+
+
+# ---- 12. the picker's list of models that offer it ------------------------------------------------
+# ``hermes_cli/inventory.py`` publishes ``persistent_models`` on a provider row from the catalog answer the row's
+# speed tiers and 900K label already read: only a model whose entry carries the level and both texts, never on a
+# route that withholds it or on the subscription provider's row, and with no catalog request the list did not make.
+
+
+VETO = "https://veto.example/v1"
+NAMED = "https://subscription-named.example/v1"
+FIXED = "https://fixed.example/v1"
+
+
+def _rows():
+    return {row["slug"]: row for row in _payload()["providers"]}
+
+
+def test_a_row_lists_exactly_the_models_whose_catalog_offers_it(write_config, relay):
+    write_config(_config(_entry()))
+
+    row = _rows()["relay"]
+
+    assert row["models"] == ["gpt-a", "gpt-plain"]
+    assert row["persistent_models"] == ["gpt-a"]  # gpt-plain's entry lists no persistent level
+    assert "persistent" not in row["capabilities"]["gpt-a"]  # the closed per-model shape is unchanged
+
+
+def test_an_incomplete_entry_offers_nothing_and_the_row_carries_no_field(write_config, relay):
+    relay.bodies[RELAY] = {"models": [_row("gpt-a", mode=None), _row("gpt-plain", deadline_template="soon.")]}
+    write_config(_config(_entry()))
+
+    assert "persistent_models" not in _rows()["relay"]
+
+
+def test_a_withholding_route_and_the_subscription_named_row_never_offer_it(write_config, relay):
+    for url in (VETO, NAMED, FIXED):
+        relay.bodies[url] = CATALOG
+    write_config(_config(_entry(), _entry("veto", VETO, extra="    capabilities:\n      persistent_reasoning: false\n"),
+                         _entry("openai-codex", NAMED),
+                         _entry("fixed", FIXED, extra="    capabilities:\n      fast_mode: true\n")))
+
+    rows = _rows()
+
+    assert rows["relay"]["persistent_models"] == ["gpt-a"]
+    assert [slug for slug, row in rows.items() if "persistent_models" in row] == ["relay"]
+
+
+def test_publishing_it_asks_no_catalog_the_list_did_not_ask_already(write_config, relay, monkeypatch, _fresh_catalogs):
+    from hermes_cli import inventory
+
+    relay.bodies[FIXED] = CATALOG
+    write_config(_config(_entry(), _entry("fixed", FIXED, extra="    capabilities:\n      fast_mode: true\n")))
+    with monkeypatch.context() as without:
+        without.setattr(inventory, "_publish_persistent_models", lambda row, metadata_config: None)
+        _payload()
+    before = list(relay.catalog_reads())
+    relay.calls.clear()
+    _fresh_catalogs()
+
+    assert _rows()["relay"]["persistent_models"] == ["gpt-a"]
+    assert relay.catalog_reads() == before == [(RELAY, {"authorization": "Bearer sk-relay"})]
+
+
+def test_the_list_never_names_an_id_the_row_no_longer_offers():
+    """The model list's final pass drops ids the validator refuses: the published list follows it, and a row
+    left with none carries no field."""
+    from hermes_cli.models_validate import drop_unofferable_model_ids
+
+    rows = [{"slug": "relay", "models": ["gpt-a", "gpt b"], "persistent_models": ["gpt-a", "gpt b"]},
+            {"slug": "other", "models": ["gpt c"], "persistent_models": ["gpt c"]}]
+    drop_unofferable_model_ids(rows)
+
+    assert rows[0]["models"] == ["gpt-a"] and rows[0]["persistent_models"] == ["gpt-a"]
+    assert "persistent_models" not in rows[1]

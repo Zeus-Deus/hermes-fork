@@ -16,7 +16,7 @@ import { ModelCatalogMenu } from './model-catalog-menu'
 import { type ModelMenuHostProps, useModelMenuController } from './use-model-menu-controller'
 
 export { ModelMenuCloseContext } from './model-catalog-menu'
-export type { ModelSelection } from './use-model-menu-controller'
+export type { ModelPickOutcome, ModelSelection } from './use-model-menu-controller'
 
 interface ModelMenuPanelProps extends ModelMenuHostProps {
   /** Drop the sticky composer pick so new chats follow Settings → Model. */

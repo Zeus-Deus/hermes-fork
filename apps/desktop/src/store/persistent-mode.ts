@@ -35,7 +35,10 @@ const watched = new Map<string, { chat: PersistentChat; request: PersistentReque
 
 /** The chat a request to *owner* (a session's captured destination) belongs to, the way the tile menus name it:
  *  an explicit route is its connection, its backend target profile on the wire and its own registry profile
- *  for the socket; any other owner is the window's active connection and profile (*ambient*). */
+ *  for the socket; a bare profile owner other than the window's own (an untagged chat on its own pooled backend)
+ *  is that profile with no connection, the profile-only pool scope the session router dispatches it on (so the
+ *  watch follows that socket, not the window connection's); any other owner is the window's active connection
+ *  and profile (*ambient*). */
 export function persistentChatForOwner(
   owner: SessionOwnerScope | undefined,
   ambient: { connectionId: string; profile: string },
@@ -48,6 +51,12 @@ export function persistentChatForOwner(
       sessionId,
       socketProfile: owner.profile
     }
+  }
+
+  const bare = typeof owner === 'string' ? owner.trim() : ''
+
+  if (bare && bare !== (ambient.profile.trim() || 'default')) {
+    return { connectionId: '', profile: bare, sessionId }
   }
 
   return { ...ambient, sessionId }
@@ -147,6 +156,62 @@ export async function setPersistent(
   }
 
   return !refused
+}
+
+/** A model pick's final word (`ModelSelection.settled`): applied now, queued for the next turn, refused, or
+ *  overtaken by a newer pick on the same surface. */
+export type PersistentPickOutcome = 'applied' | 'deferred' | 'refused' | 'superseded'
+
+/** Why a pick with Persistent ended off: the chat was busy (its pick would only be queued for the next turn,
+ *  where it turns the switch off again), the pick was not applied (see `PersistentPickOutcome`), or the owner did
+ *  not turn the mode on. */
+export type PickThenPersistent = 'busy' | 'on' | 'unavailable' | Exclude<PersistentPickOutcome, 'applied'>
+
+// Chats with a pick-then-Persistent still waiting for the pick's final word: their direct switch does nothing,
+// since the row on screen is the optimistic model, not the one the chat still runs.
+const picking = new Map<string, number>()
+
+/** Whether *chat*'s switch is held by a pick-then-Persistent whose pick has not settled. */
+export function persistentPickPending(chat: PersistentChat): boolean {
+  return (picking.get(persistentChatKey(chat)) ?? 0) > 0
+}
+
+/** Turn Persistent on for *chat* on a model it is not on yet. A model pick turns the switch off by design, so
+ *  *pick* (the chat's ordinary model pick) goes first, and the switch is turned on only once that pick is
+ *  applied (a pick that rejects is refused). Ends with the owner's word; nothing is left pending and nothing
+ *  is stored. */
+export async function pickThenPersistent(
+  request: PersistentRequester,
+  chat: PersistentChat,
+  pick: () => Promise<PersistentPickOutcome>
+): Promise<PickThenPersistent> {
+  if ($sessionStates.get()[chat.sessionId]?.busy) {
+    return 'busy'
+  }
+
+  const key = persistentChatKey(chat)
+  picking.set(key, (picking.get(key) ?? 0) + 1)
+  let picked: PersistentPickOutcome
+
+  try {
+    picked = await pick().catch(() => 'refused' as const)
+  } finally {
+    const left = (picking.get(key) ?? 1) - 1
+
+    if (left > 0) {
+      picking.set(key, left)
+    } else {
+      picking.delete(key)
+    }
+  }
+
+  if (picked !== 'applied') {
+    return picked
+  }
+
+  await setPersistent(request, chat, true)
+
+  return $persistentByChat.get()[persistentChatKey(chat)] === true ? 'on' : 'unavailable'
 }
 
 /** Whether a session's surfaces show Persistent: only when its owner said it is on. */

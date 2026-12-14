@@ -29,13 +29,19 @@ import { notify } from '@/store/notifications'
 import {
   $persistentByChat,
   type PersistentChat,
+  persistentChatForOwner,
   persistentChatKey,
+  persistentPickPending,
+  type PersistentRequester,
+  pickThenPersistent,
   refreshPersistent,
   setPersistent,
   syncPersistent,
   watchPersistent
 } from '@/store/persistent-mode'
 import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { requestForSessionProfile, sessionRpcNeedsProfileRoute } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 
 import type { ModelMenuController } from './model-catalog-menu'
 import { modelPickerCopy } from './model-picker/copy'
@@ -58,7 +64,13 @@ export interface ModelSelection {
   /** Runtime id of the surface that opened the menu. When set, the switch
    *  targets that session (a tile) instead of the primary `$activeSessionId`. */
   sessionId?: null | string
+  /** The pick's final word, once known (after a confirmation dialog, too): for a caller that continues only
+   *  on an applied pick that is still this surface's newest (Persistent after a pick). */
+  settled?: (outcome: ModelPickOutcome) => void
 }
+
+/** `deferred`: queued for the chat's next turn, not applied; `superseded`: a newer pick overtook it. */
+export type ModelPickOutcome = 'applied' | 'deferred' | 'refused' | 'superseded'
 
 export interface ModelMenuHostProps {
   gateway?: HermesGateway
@@ -152,37 +164,81 @@ export function useModelMenuController({
     }
   }, [daybreakListed, ownerConnectionId, profile])
 
-  // The active chat's Persistent switch, as its owner reports it; asked each time a menu opens (this hook
-  // mounts with it) and kept fresh by the store (turn ends, accepted picks, reconnects).
-  const persistentChat: PersistentChat | null = activeSessionId
-    ? { connectionId: ownerConnectionId ?? '', profile, sessionId: activeSessionId, socketProfile }
-    : null
+  // The active chat's Persistent switch lives with the chat's own owner: a routed chat (another connection or
+  // backend profile) is addressed as a typed `/reasoning persistent` addresses it, never through the window's
+  // gateway. The requester is bound here, so a watch keeps the one it started with (the store outlives renders).
+  const persistentRoute = ((): null | { chat: PersistentChat; request: PersistentRequester } => {
+    if (!activeSessionId) {
+      return null
+    }
 
+    const owner = knownOwnerForSession(activeSessionId)
+
+    return sessionRpcNeedsProfileRoute(owner)
+      ? {
+          chat: persistentChatForOwner(owner, { connectionId: ownerConnectionId ?? '', profile }, activeSessionId),
+          request: (method, params) => requestForSessionProfile(owner, requestGateway, method, params)
+        }
+      : {
+          chat: { connectionId: ownerConnectionId ?? '', profile, sessionId: activeSessionId, socketProfile },
+          request: daybreakRequester(requestGateway)
+        }
+  })()
+
+  // Asked each time a menu opens (this hook mounts with it) and kept fresh by the store (turn ends, accepted
+  // picks, reconnects).
+  const persistentChat = persistentRoute?.chat ?? null
   const persistentKey = persistentChat ? persistentChatKey(persistentChat) : ''
   const persistentOn = useStore($persistentByChat)[persistentKey]
 
   useEffect(() => {
-    if (persistentChat) {
-      void watchPersistent((method, params) => daybreakRequest.current(method, params), persistentChat)
+    if (persistentRoute) {
+      void watchPersistent(persistentRoute.request, persistentRoute.chat)
     }
     // The chat's identity decides when to ask; the object is rebuilt every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persistentKey, socketProfile])
 
   const setPersistentOn = (on: boolean) => {
-    if (!persistentChat) {
+    // Held while a pick-then-Persistent waits for its pick: the chat still runs its old model.
+    if (!persistentRoute || persistentPickPending(persistentRoute.chat)) {
       return
     }
 
-    void setPersistent((method, params) => daybreakRequest.current(method, params), persistentChat, on).then(ok => {
+    void setPersistent(persistentRoute.request, persistentRoute.chat, on).then(ok => {
       if (!ok) {
         notify({ id: 'persistent-update-failed', kind: 'error', message: modelPickerCopy(locale).persistentFailed })
       }
     })
   }
 
-  const endPersistentAfterPick = async (chat: PersistentChat) => {
-    const request = (method: string, params?: Record<string, unknown>) => daybreakRequest.current(method, params)
+  const persistentFailed = () =>
+    notify({ id: 'persistent-update-failed', kind: 'error', message: modelPickerCopy(locale).persistentFailed })
+
+  // Another model's row: the chat's ordinary pick (no remembered effort: an ordinary level written after the
+  // switch-on would turn it off again), then the switch, only once that pick is applied and still the newest
+  // (its final word, a confirmation dialog included). A deferred pick, a busy chat or an owner that does not
+  // offer it ends off with the notice; a refused or overtaken pick ends off quietly.
+  const selectWithPersistent = (model: string, provider: string) => {
+    if (!persistentRoute) {
+      return
+    }
+
+    // The pick's final word; a pick that rejects ends as refused instead of leaving this pending.
+    const pick = () =>
+      new Promise<ModelPickOutcome>(resolve => {
+        void Promise.resolve(controller.select(model, provider, undefined, resolve)).catch(() => resolve('refused'))
+      })
+
+    void pickThenPersistent(persistentRoute.request, persistentRoute.chat, pick).then(outcome => {
+      if (outcome === 'busy' || outcome === 'deferred' || outcome === 'unavailable') {
+        persistentFailed()
+      }
+    })
+  }
+
+  const endPersistentAfterPick = async (route: { chat: PersistentChat; request: PersistentRequester }) => {
+    const { chat, request } = route
     await syncPersistent(request, chat)
 
     if ($persistentByChat.get()[persistentChatKey(chat)] === true) {
@@ -341,6 +397,7 @@ export function useModelMenuController({
 
     // Shown only for the active chat, and only once its owner said whether the route offers it.
     persistent: typeof persistentOn === 'boolean' ? { on: persistentOn, set: setPersistentOn } : undefined,
+    selectWithPersistent: persistentChat ? selectWithPersistent : undefined,
 
     daybreak: {
       on: daybreakOn,
@@ -357,9 +414,9 @@ export function useModelMenuController({
     // scopes the switch to that session; with none it's UI state shipped on the
     // next session.create. Always stamp sessionId from this surface so a tile
     // switch never hits the primary (busy) session by accident.
-    select: (model, provider, pickToken) => {
+    select: (model, provider, pickToken, settled) => {
       const beforeEpoch = currentModelPickEpoch(pickLedgerKey)
-      const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null })
+      const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null, settled })
       const afterEpoch = currentModelPickEpoch(pickLedgerKey)
       const epoch = afterEpoch !== beforeEpoch ? afterEpoch : bumpModelPickEpoch(pickLedgerKey)
 
@@ -415,11 +472,11 @@ export function useModelMenuController({
 
       // An applied ordinary level ends Persistent at the owner. Ask it afterwards; only a pick that left the
       // switch on (the same level again) sends the off. A refused pick leaves Persistent as it was.
-      const chat = persistentOn === true && patch.effort !== undefined ? persistentChat : null
+      const route = persistentOn === true && patch.effort !== undefined ? persistentRoute : null
 
       patchPreset(patch, row, t.shell.modelOptions.updateFailed, undefined, applied => {
-        if (applied && chat) {
-          void endPersistentAfterPick(chat)
+        if (applied && route) {
+          void endPersistentAfterPick(route)
         }
       })
     }

@@ -257,6 +257,9 @@ def drop_unofferable_model_ids(rows: list) -> None:
         featured = row.get("featured_models")
         if isinstance(featured, list):
             row["featured_models"] = offered_model_ids(featured, provider, base_url)
+        # Only ids the row still lists (hermes_cli/inventory.py publishes them before this drop).
+        if (persistent := [m for m in row.pop("persistent_models", None) or () if m in (row.get("models") or ())]):
+            row["persistent_models"] = persistent
 
 
 def _parse_openrouter_preset(req: _Request) -> Optional[dict[str, Any]]:

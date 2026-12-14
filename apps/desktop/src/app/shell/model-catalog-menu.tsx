@@ -98,6 +98,7 @@ import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-de
 import { ModelPickerHeaderControls } from './model-picker/filter-controls'
 import { providerDisplayName } from './model-picker/filter-state'
 import { ModelCatalogFooter } from './model-picker/model-catalog-footer'
+import { offersPersistent, rowPersistentControl } from './model-picker/persistent-row'
 import {
   LOCAL_PROVIDER_SLUG,
   useCustomSlugProviders,
@@ -107,6 +108,7 @@ import {
   usePickerProviders,
   useSelectModelFamily
 } from './model-picker/use-model-picker-filters'
+import type { ModelSelection } from './use-model-menu-controller'
 
 // Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
 // a way to dismiss itself so clicking a model row commits + closes, while the
@@ -207,11 +209,18 @@ export interface ModelMenuController {
    *  can verify no newer pick started on the same surface while it was in flight. */
   beginSelect?: () => number
   current: ModelChoice
-  /** The active chat's Persistent switch (store/persistent-mode.ts); shown on its CURRENT model's row only. */
+  /** The active chat's Persistent switch (store/persistent-mode.ts), on its CURRENT model's row. */
   persistent?: PersistentControl
+  /** Pick a model, then turn Persistent on (a row that offers it but is not the chat's model). */
+  selectWithPersistent?: (model: string, provider: string) => void
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
-  /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
+  /** Commit a model row. Return false to abort (a failed session switch). `settled`: its final word. */
+  select: (
+    model: string,
+    provider: string,
+    pickToken?: number,
+    settled?: ModelSelection['settled']
+  ) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -1245,7 +1254,10 @@ function ModelFamilyRow({
         onSetOptions={patch =>
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
-        persistent={isCurrent ? controller.persistent : undefined}
+        persistent={rowPersistentControl(
+          { isCurrent, model: family.id, offered: offersPersistent(provider, family.id), provider: provider.slug },
+          controller
+        )}
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}

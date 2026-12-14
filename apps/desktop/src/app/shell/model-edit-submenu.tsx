@@ -47,8 +47,9 @@ export interface DaybreakControl {
   set: (on: boolean) => void
 }
 
-/** Codex's Persistent mode for the ACTIVE chat's current model only: an in-memory switch the chat's owner
- *  holds (its ordinary effort stays underneath). Present only when the owner reports the route offers it. */
+/** Codex's Persistent mode for the active chat: an in-memory switch the chat's owner holds (its ordinary effort
+ *  stays underneath). On the current model's row only when the owner reports the route offers it; on another
+ *  row that offers it, off, and turning it on picks that model first (model-picker/persistent-row). */
 export interface PersistentControl {
   on: boolean
   set: (on: boolean) => void

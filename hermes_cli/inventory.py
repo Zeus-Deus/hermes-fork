@@ -637,6 +637,21 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             caps[model] = entry
 
         row["capabilities"] = caps
+        _publish_persistent_models(row, metadata_config)
+
+
+def _publish_persistent_models(row: dict, metadata_config: dict | None) -> None:
+    """``persistent_models``: the row's models whose endpoint catalog offers Persistent mode
+    (``codex_service_tiers.custom_route_persistent``: the ``persistent`` level and both texts for that exact
+    id; never on a route that sets ``capabilities.persistent_reasoning: false`` or on the subscription
+    provider's row). Read as the 900K label is, only from the catalog the route's speed tiers come from, so a
+    list asks nothing it did not ask before. On the provider row, which producers may extend, not in the
+    closed per-model ``capabilities``; absent when none. A picker shows the switch on such a model's row."""
+    from agent.codex_service_tiers import custom_route_persistent
+    offered = [model for model in row.get("models") or () if isinstance(model, str) and custom_route_persistent(
+        model, provider=row.get("slug"), base_url=row.get("api_url"), config=metadata_config, ask="listed")]
+    if offered:
+        row["persistent_models"] = offered
 
 
 # Newest N models per lab an aggregator row features by default (older tail behind search/show-all);

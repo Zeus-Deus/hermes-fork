@@ -11,13 +11,15 @@ import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu
 import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { queryClient } from '@/lib/query-client'
+import { $persistentByChat, $persistentChatOf } from '@/store/persistent-mode'
 import {
   $activeSessionId,
+  $currentModel,
+  $currentProvider,
   $defaultReasoningEffort,
   $selectedStoredSessionId,
   setCurrentReasoningEffort
 } from '@/store/session'
-import { $persistentByChat, $persistentChatOf } from '@/store/persistent-mode'
 import { $sessionStates, publishSessionState } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -330,6 +332,40 @@ describe('ReasoningPill', () => {
     )
 
     expect(classicRender.baseElement.querySelector('[data-slot="reasoning-menu-context"]')).toBeNull()
+  })
+
+  it('arms and cancels Persistent in a fresh composer without a runtime or a config write', async () => {
+    $currentModel.set('gpt-a-900k')
+    $currentProvider.set('custom:relay')
+    const request = vi.fn(async () => ({
+      providers: [
+        {
+          slug: 'relay',
+          aliases: ['custom:relay'],
+          models: ['gpt-a', 'gpt-a-900k'],
+          persistent_models: ['gpt-a'],
+          capabilities: { 'gpt-a': { reasoning: true } }
+        }
+      ]
+    }))
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <ReasoningPill disabled={false} model={modelState()} />
+          <DropdownMenu modal={false} open>
+            <DropdownMenuContent>
+              <ReasoningMenuPanel onSelectModel={vi.fn()} requestGateway={request as never} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+    fireEvent.click(await screen.findByRole('switch', { name: 'Persistent' }))
+    await waitFor(() => expect(screen.getByTestId('reasoning-pill').textContent).toBe('Persistent'))
+    fireEvent.click(screen.getByRole('switch', { name: 'Persistent' }))
+    await waitFor(() => expect(screen.getByTestId('reasoning-pill').textContent).not.toBe('Persistent'))
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('model.options', expect.anything())
   })
 
   it("shows the active chat's Persistent switch from its owner, flips it there, hides it without one", async () => {

@@ -5,6 +5,8 @@ import { atom } from 'nanostores'
 import { useCallback, useEffect, useRef } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useRouterLocation } from '@/app/contrib/frozen-location'
+import { routeSessionId } from '@/app/routes'
 import {
   bumpModelPickEpoch,
   currentModelPickEpoch,
@@ -13,9 +15,11 @@ import {
 } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import { contextPickBase } from '@/lib/context-variant'
+import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
+import { $draftPersistent, armDraftPersistent, clearDraftPersistent, draftScope } from '@/store/draft-persistent'
 import {
   $modelPresets,
   applyModelPreset,
@@ -45,6 +49,7 @@ import { knownOwnerForSession } from '@/store/session-states'
 
 import type { ModelMenuController } from './model-catalog-menu'
 import { modelPickerCopy } from './model-picker/copy'
+import { offersPersistent } from './model-picker/persistent-row'
 
 const UNKNOWN_SERVICE_TIER = atom('')
 const optionEdits = new Map<string, symbol>()
@@ -189,7 +194,15 @@ export function useModelMenuController({
   // picks, reconnects).
   const persistentChat = persistentRoute?.chat ?? null
   const persistentKey = persistentChat ? persistentChatKey(persistentChat) : ''
-  const persistentOn = useStore($persistentByChat)[persistentKey]
+  const draft = useStore($draftPersistent)
+  // A URL naming an existing chat can precede both selection and runtime during a resume.
+  const routed = routeSessionId(useRouterLocation()?.location.pathname ?? '/')
+  const scope = touchesPrimary && !activeSessionId && !storedSessionId && !routed ? draftScope() : null
+  const providerRow = scope && modelOptions.data?.providers?.find(row => catalogProviderMatches(row, optionsProvider))
+  // Only the context suffix is stripped on the wire. A fast sibling is a distinct model.
+  const offered = providerRow && offersPersistent(providerRow, contextPickBase(optionsModel) ?? optionsModel)
+  const liveOn = useStore($persistentByChat)[persistentKey]
+  const persistentOn = scope && (offered || draft?.scope === scope) ? draft?.scope === scope : liveOn
 
   useEffect(() => {
     if (persistentRoute) {
@@ -200,6 +213,16 @@ export function useModelMenuController({
   }, [persistentKey, socketProfile])
 
   const setPersistentOn = (on: boolean) => {
+    if (scope) {
+      if (on) {
+        armDraftPersistent(scope, optionsModel)
+      } else if (draft === $draftPersistent.get()) {
+        clearDraftPersistent()
+      }
+
+      return
+    }
+
     // Held while a pick-then-Persistent waits for its pick: the chat still runs its old model.
     if (!persistentRoute || persistentPickPending(persistentRoute.chat)) {
       return
@@ -220,6 +243,17 @@ export function useModelMenuController({
   // (its final word, a confirmation dialog included). A deferred pick, a busy chat or an owner that does not
   // offer it ends off with the notice; a refused or overtaken pick ends off quietly.
   const selectWithPersistent = (model: string, provider: string) => {
+    if (scope && scope === draftScope() && !view.$runtimeId.get() && !view.$storedId.get()) {
+      // A draft pick settles synchronously after painting the sticky selection. No gap before Send.
+      void controller.select(model, provider, undefined, outcome => {
+        if (outcome === 'applied') {
+          armDraftPersistent(scope, model)
+        }
+      })
+
+      return
+    }
+
     if (!persistentRoute) {
       return
     }
@@ -395,9 +429,9 @@ export function useModelMenuController({
 
     presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},
 
-    // Shown only for the active chat, and only once its owner said whether the route offers it.
+    // The catalog owns draft availability; a live session answers for itself.
     persistent: typeof persistentOn === 'boolean' ? { on: persistentOn, set: setPersistentOn } : undefined,
-    selectWithPersistent: persistentChat ? selectWithPersistent : undefined,
+    selectWithPersistent: persistentChat || scope ? selectWithPersistent : undefined,
 
     daybreak: {
       on: daybreakOn,
@@ -415,6 +449,9 @@ export function useModelMenuController({
     // next session.create. Always stamp sessionId from this surface so a tile
     // switch never hits the primary (busy) session by accident.
     select: (model, provider, pickToken, settled) => {
+      if (scope && draft?.scope === scope && draft === $draftPersistent.get()) {
+        clearDraftPersistent()
+      }
       const beforeEpoch = currentModelPickEpoch(pickLedgerKey)
       const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null, settled })
       const afterEpoch = currentModelPickEpoch(pickLedgerKey)
@@ -475,6 +512,9 @@ export function useModelMenuController({
       const route = persistentOn === true && patch.effort !== undefined ? persistentRoute : null
 
       patchPreset(patch, row, t.shell.modelOptions.updateFailed, undefined, applied => {
+        if (applied && scope && patch.effort !== undefined && draft === $draftPersistent.get()) {
+          clearDraftPersistent()
+        }
         if (applied && route) {
           void endPersistentAfterPick(route)
         }

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
@@ -8,7 +9,15 @@ import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gateway'
 import { $notifications } from '@/store/notifications'
 import { $persistentByChat } from '@/store/persistent-mode'
-import { $activeSessionId, $currentModel, $currentProvider, setSessionOwnerHint } from '@/store/session'
+import {
+  $activeSessionId,
+  $currentModel,
+  $currentProvider,
+  $selectedStoredSessionId,
+  rotateFreshDraftKey,
+  setSessionOwnerHint
+} from '@/store/session'
+import type * as SessionStates from '@/store/session-states'
 import { $sessionStates } from '@/store/session-states'
 
 import { rowPersistentControl } from './model-picker/persistent-row'
@@ -47,7 +56,7 @@ vi.mock('@/store/gateway', async original => ({
   )
 }))
 vi.mock('@/store/session-states', async original => {
-  const real = await original<typeof import('@/store/session-states')>()
+  const real = await original<typeof SessionStates>()
 
   return {
     ...real,
@@ -76,7 +85,7 @@ afterEach(() => {
 
 type ModelReply = (n: number) => Promise<unknown> | unknown
 
-function mount(modelReply: ModelReply, sessionId: null | string = 'rt-1', holds: boolean | null = null) {
+function mount(modelReply: ModelReply, sessionId: null | string = 'rt-1', holds: boolean | null = null, path = '/') {
   $activeSessionId.set(sessionId)
   $currentModel.set('gpt-b')
   $currentProvider.set('relay')
@@ -101,12 +110,18 @@ function mount(modelReply: ModelReply, sessionId: null | string = 'rt-1', holds:
       return { key: 'persistent_reasoning', value: persistent }
     }
 
-    return { providers: [] }
+    return {
+      providers: [
+        { slug: 'relay', models: ['gpt-a', 'gpt-a-900k', 'gpt-a-fast', 'gpt-b'], persistent_models: ['gpt-a'] }
+      ]
+    }
   })
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </MemoryRouter>
   )
 
   const { result } = renderHook(
@@ -280,18 +295,47 @@ describe('fix pass 5', () => {
     expect(calls).toEqual(['model gpt-a', 'model gpt-a confirmed', 'persistent=true'])
   })
 
-  it('shows no switch anywhere for a chat with no runtime session, even where the catalog offers it', async () => {
+  it('arms an offered row on the draft through the real pick without creating a session or writing config', async () => {
+    const { requestGateway, result } = mount(() => ({}), null)
+    await waitFor(() => expect(result.current.modelOptions.data).toBeDefined())
+    expect(result.current.controller.persistent).toBeUndefined() // gpt-b is not offered
+    const row = { isCurrent: false, model: 'gpt-a', offered: true, provider: 'relay' }
+    rowPersistentControl(row, result.current.controller)!.set(true)
+    await waitFor(() => expect(result.current.controller.persistent?.on).toBe(true))
+    expect($currentModel.get()).toBe('gpt-a')
+    expect(requestGateway.mock.calls.every(([method]) => method === 'model.options')).toBe(true)
+    rotateFreshDraftKey()
+    await waitFor(() => expect(result.current.controller.persistent?.on).toBe(false))
+  })
+
+  it('does not arm a routed chat before its stored selection has caught up', async () => {
+    const { result } = mount(() => ({}), null, null, '/reopening')
+    await waitFor(() => expect(result.current.modelOptions.data).toBeDefined())
+    expect(result.current.controller.selectWithPersistent).toBeUndefined()
+  })
+
+  it('does not infer Persistent for an unlisted fast sibling from its base model', async () => {
     const { result } = mount(() => ({}), null)
-    await settle()
-    const { controller } = result.current
+    $currentModel.set('gpt-a-fast')
+    await waitFor(() => expect(result.current.modelOptions.data).toBeDefined())
+    expect(result.current.controller.persistent).toBeUndefined()
+  })
 
-    expect(controller.persistent).toBeUndefined() // the current row and the effort pill read this
-    expect(controller.selectWithPersistent).toBeUndefined()
-
-    for (const isCurrent of [true, false]) {
-      const row = { isCurrent, model: 'gpt-a', offered: true, provider: 'relay' }
-
-      expect(rowPersistentControl(row, controller)).toBeUndefined()
+  it('keeps the extended variant, disarms on a model pick, and never arms a stored chat awaiting resume', async () => {
+    const { result } = mount(() => ({}), null)
+    $currentModel.set('gpt-a-900k')
+    await waitFor(() => expect(result.current.controller.persistent?.on).toBe(false))
+    result.current.controller.persistent!.set(true)
+    await waitFor(() => expect(result.current.controller.persistent?.on).toBe(true))
+    expect($currentModel.get()).toBe('gpt-a-900k')
+    await result.current.controller.select('gpt-a', 'relay')
+    await waitFor(() => expect(result.current.controller.persistent?.on).toBe(false))
+    $selectedStoredSessionId.set('awaiting-resume')
+    try {
+      await waitFor(() => expect(result.current.controller.selectWithPersistent).toBeUndefined())
+      expect(result.current.controller.persistent).toBeUndefined()
+    } finally {
+      $selectedStoredSessionId.set(null)
     }
   })
 

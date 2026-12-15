@@ -24,6 +24,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from '@/store/composer'
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
+import { $draftPersistent } from '@/store/draft-persistent'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
@@ -629,6 +630,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           options
         )
 
+      const armed = $draftPersistent.get()
       let startingRouteToken = getRouteToken()
       let retained: PreparedSubmission | undefined
       let retainedKey: string | undefined
@@ -1097,6 +1099,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         let createdId: null | string
 
         try {
+          if (armed !== $draftPersistent.get()) {
+            return abortForSessionSwitch(null)
+          }
           createdId = await createBackendSessionForSend(bubbleText, {
             onComposerScopeAssigned: options?.onComposerScopeAssigned
           })

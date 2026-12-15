@@ -14,6 +14,7 @@ import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
 import { reasoningEffortClamp, reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
+import { $draftPersistent, draftScope } from '@/store/draft-persistent'
 import { $persistentByChat, $persistentChatOf, persistentShown } from '@/store/persistent-mode'
 import { $defaultReasoningEffort } from '@/store/session'
 
@@ -42,7 +43,10 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
   // The owner's word only: re-read on menu open, turn end, accepted picks and reconnect (store/persistent-mode).
   const persistentByChat = useStore($persistentByChat)
   const persistentChatOf = useStore($persistentChatOf)
-  const persistent = persistentShown(persistentByChat, persistentChatOf, sessionId)
+  const draft = useStore($draftPersistent)
+  const persistent = sessionId
+    ? persistentShown(persistentByChat, persistentChatOf, sessionId)
+    : view.kind === 'primary' && !!draft && draft.scope === draftScope()
   const reasoningEffortWire = useStore(view.$reasoningEffortWire)
   const pending = useStore(view.$reasoningEffortPending)
   const defaultEffort = useStore($defaultReasoningEffort)

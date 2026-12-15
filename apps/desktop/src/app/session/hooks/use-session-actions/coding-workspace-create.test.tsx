@@ -10,10 +10,13 @@ import {
   resetCodingWorkspaceDraft,
   selectCodingWorkspaceIntent
 } from '@/store/coding-workspaces'
+import { $draftPersistent, armDraftPersistent, clearDraftPersistent, draftScope } from '@/store/draft-persistent'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
+  $activeSessionId,
   $currentCwd,
   $newChatWorkspaceTarget,
+  rotateFreshDraftKey,
   setCurrentCwdExplicit,
   setCurrentCwdTransient,
   setNewChatWorkspaceTarget,
@@ -177,9 +180,82 @@ describe('new chat in a chosen project and checkout', () => {
 
   afterEach(() => {
     cleanup()
+    clearDraftPersistent()
+    $activeSessionId.set(null)
     setSessions([])
     vi.clearAllMocks()
   })
+
+  it('holds publication until the draft mode is confirmed on the created runtime', async () => {
+    const reply = deferred<unknown>()
+    const request = vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+      method === 'config.set' ? reply.promise : { session_id: 'fresh', info: { model: 'gpt-a-900k' } }
+    )
+    const handle = await mount(request as Gateway)
+    armDraftPersistent(draftScope(), 'gpt-a-900k')
+    const creating = handle.createBackendSessionForSend('first')
+    await waitFor(
+      () =>
+        expect(request).toHaveBeenCalledWith('config.set', {
+          key: 'persistent_reasoning',
+          profile: 'default',
+          session_id: 'fresh',
+          value: true
+        }),
+      { timeout: 1500 }
+    )
+    expect($activeSessionId.get()).toBeNull()
+    await expect(handle.createBackendSessionForSend('second')).resolves.toBeNull()
+    reply.resolve({ key: 'persistent_reasoning', scope: 'session', value: true })
+    await expect(creating).resolves.toBe('fresh')
+    expect($draftPersistent.get()).toBeNull()
+  })
+
+  it('retries a rejected mode on a new create, never the closed runtime', async () => {
+    const ids: unknown[] = []
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'session.create') {
+        ids.push(params?.request_id)
+        return { session_id: `attempt-${ids.length}`, info: { model: 'gpt-a' } }
+      }
+
+      return { key: 'persistent_reasoning', scope: 'session', value: ids.length > 1 }
+    })
+    const handle = await mount(request as Gateway)
+    armDraftPersistent(draftScope(), 'gpt-a')
+    await expect(handle.createBackendSessionForSend('first')).rejects.toThrow(/Persistent/)
+    await expect(handle.createBackendSessionForSend('retry')).resolves.toBe('attempt-2')
+    expect(new Set(ids).size).toBe(2)
+    expect(request).toHaveBeenCalledWith('session.close', { session_id: 'attempt-1', profile: 'default' })
+  })
+
+  it.each(['refused', 'timeout', 'changed draft', 'wrong model'])(
+    'never returns an unconfirmed runtime: %s',
+    async reason => {
+      const request = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+        if (method === 'session.create') {
+          return { session_id: 'fresh', info: { model: reason === 'wrong model' ? 'gpt-b' : 'gpt-a' } }
+        }
+        if (method === 'config.set') {
+          if (reason === 'timeout') {
+            throw new Error('timeout')
+          }
+          if (reason === 'changed draft') {
+            rotateFreshDraftKey()
+            armDraftPersistent(draftScope(), 'gpt-b')
+          }
+        }
+
+        return { key: 'persistent_reasoning', scope: 'session', value: reason !== 'refused' }
+      })
+      const handle = await mount(request as Gateway)
+      armDraftPersistent(draftScope(), 'gpt-a')
+      await expect(handle.createBackendSessionForSend('/goal first')).rejects.toThrow(/Persistent/)
+      expect(request).toHaveBeenCalledWith('session.close', { session_id: 'fresh', profile: 'default' })
+      expect($activeSessionId.get()).toBeNull()
+      expect($draftPersistent.get()?.model).toBe(reason === 'changed draft' ? 'gpt-b' : 'gpt-a')
+    }
+  )
 
   it('creates the worktree at Send and starts the session in it through the ordinary cwd', async () => {
     const git = fakeGit()

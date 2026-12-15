@@ -12,7 +12,7 @@ export function offersPersistent(provider: ModelOptionProvider, model: string): 
 
 /** The Persistent switch a model row shows. The chat's current model: exactly the owner's word, as before.
  *  Another model that offers it: an off switch whose ON picks that model and then turns Persistent on
- *  (`selectWithPersistent`); a surface without a live chat has no such write, so no switch. */
+ *  (`selectWithPersistent`). A primary draft arms the same switch locally until its first create. */
 export function rowPersistentControl(
   row: { isCurrent: boolean; model: string; offered: boolean; provider: string },
   controller: {

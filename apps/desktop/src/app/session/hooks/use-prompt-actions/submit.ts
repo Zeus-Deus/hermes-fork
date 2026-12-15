@@ -24,6 +24,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from '@/store/composer'
 import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
+import { $draftPersistent } from '@/store/draft-persistent'
 import { takeFreshSubmissionId } from '@/store/fresh-submission-ids'
 import { retainGatewayForAgent } from '@/store/gateway'
 import { $hudMode } from '@/store/hud'
@@ -779,6 +780,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           options
         )
 
+      const armed = $draftPersistent.get()
       let startingRouteToken = getRouteToken()
       let retained: PreparedSubmission | undefined
       let retainedKey: string | undefined
@@ -1197,6 +1199,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         let createdId: null | string
 
         try {
+          if (armed !== $draftPersistent.get()) {
+            return abortForSessionSwitch(null)
+          }
           createdId = await createBackendSessionForSend(bubbleText, {
             onComposerScopeAssigned: options?.onComposerScopeAssigned,
             // Carry the draft's pending turn onto the new runtime before the view moves to it,

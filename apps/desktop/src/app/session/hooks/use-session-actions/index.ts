@@ -45,6 +45,7 @@ import {
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
+import { $draftPersistent, draftScope } from '@/store/draft-persistent'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
@@ -52,6 +53,7 @@ import { $pinnedSessionIds } from '@/store/layout'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { persistentChatForOwner, watchPersistent } from '@/store/persistent-mode'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -152,6 +154,7 @@ import {
   sessionContextDrift
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
+import { captureSubmissionDestination } from '../use-prompt-actions/submission-destination'
 
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
@@ -277,6 +280,7 @@ export function useSessionActions({
   const copy = t.desktop
   const resumeRequestRef = useRef(0)
   const createIntentRef = useRef<string | null>(null)
+  const armingIntentRef = useRef<string | null>(null)
   const transcriptHydrationByRuntimeRef = useRef(new Map<string, symbol>())
   const coldDisplayReadsRef = useRef(new Map<string, symbol>())
   const branchCreateFlightsRef = useRef(new Map<string, Promise<SessionCreateResponse>>())
@@ -560,7 +564,15 @@ export function useSessionActions({
     async (preview: string | null = null, createOverrides?: SessionCreateOverrides): Promise<string | null> => {
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
+      const persistent = $draftPersistent.get()
       const createIntent = (createIntentRef.current ??= randomUuid())
+      // A simultaneous slash and Send must not share an idempotent create while it is being armed.
+      if (armingIntentRef.current === createIntent || (persistent && creatingSessionRef.current)) {
+        return null
+      }
+      if (persistent) {
+        armingIntentRef.current = createIntent
+      }
       // Set while the composer's project/checkout choice is held for this create.
       let pickedWorkspace: null | string = null
 
@@ -617,6 +629,7 @@ export function useSessionActions({
         let created: SessionCreateResponse
         let stored: null | string
 
+        const owner = persistent ? captureSubmissionDestination(null, requestGateway, { owner: capturedRoute }) : null
         try {
           created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
 
@@ -634,6 +647,37 @@ export function useSessionActions({
             throw new Error(
               `The backend did not start this chat in the selected workspace (${created.info?.cwd || 'no folder'} instead of ${pickedWorkspace})`
             )
+          }
+
+          // The same create serves normal sends and slash kickoffs. Hold its owner lease and do not
+          // publish the runtime (or start uploads) until this exact draft has a positive session ACK.
+          if (persistent && owner) {
+            const current = () =>
+              $draftPersistent.get() === persistent &&
+              persistent.scope === draftScope() &&
+              createIntentRef.current === createIntent &&
+              getRouteToken() === startingRouteToken &&
+              selectedStoredSessionIdRef.current === startingStoredSessionId
+            const key = 'persistent_reasoning'
+            const target = { session_id: created.session_id, profile: params.profile }
+            const result =
+              current() && created.info?.model === persistent.model
+                ? await owner
+                    .requestGateway<{ key?: string; scope?: string; value?: unknown }>('config.set', {
+                      ...target,
+                      key,
+                      value: true
+                    })
+                    .catch(() => null)
+                : null
+
+            if (!current() || result?.key !== key || result.scope !== 'session' || result.value !== true) {
+              if (createIntentRef.current === createIntent) {
+                createIntentRef.current = null
+              }
+              await owner.requestGateway('session.close', target).catch(() => undefined)
+              throw new Error('Persistent mode was not confirmed. Nothing was sent. Retry or turn it off.')
+            }
           }
 
           stored = created.stored_session_id ?? null
@@ -741,6 +785,14 @@ export function useSessionActions({
           holdCreatedSessionView(view, createOverrides.holdViewPublish, guard)
         }
 
+        if (owner) {
+          // Keep the pill bound to the confirmed owner even if the user never reopens a menu.
+          void watchPersistent(
+            owner.requestGateway,
+            persistentChatForOwner(owner.owner, owner.source, created.session_id)
+          )
+        }
+
         // User may have armed YOLO on the new-chat draft before the runtime
         // session existed — apply it to the freshly created session.
         if (yoloArmed) {
@@ -758,6 +810,9 @@ export function useSessionActions({
 
         throw error
       } finally {
+        if (armingIntentRef.current === createIntent) {
+          armingIntentRef.current = null
+        }
         if (pickedWorkspace) {
           // No session and no error (the user moved on mid-create): unlock the choice.
           releaseCodingWorkspaceSend()

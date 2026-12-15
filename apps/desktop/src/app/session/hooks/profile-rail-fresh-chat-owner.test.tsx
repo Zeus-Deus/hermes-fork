@@ -9,6 +9,7 @@ import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { getSession } from '@/hermes'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { $defaultProfileRoute } from '@/store/default-profile'
+import { armDraftPersistent, clearDraftPersistent, draftScope } from '@/store/draft-persistent'
 import {
   activeGateway,
   activeGatewayConnectionId,
@@ -17,6 +18,7 @@ import {
   configureGatewayRegistry,
   setPrimaryGateway
 } from '@/store/gateway'
+import { $persistentByChat, $persistentChatOf, persistentShown } from '@/store/persistent-mode'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -413,6 +415,7 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
 
   afterEach(() => {
     cleanup()
+    clearDraftPersistent()
     closeSecondaryGateways()
     setSessions([])
     setActiveSessionId(null)
@@ -654,6 +657,92 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
 
     expect(registryOnEvent.mock.calls.filter(([event]) => event.type === 'session.reclaimed')).toEqual([])
   }
+
+  const file = {
+    id: 'attachment',
+    kind: 'file' as const,
+    label: 'notes',
+    path: '/staged/notes',
+    stagedUpload: { install_id: 'test', path: '/staged/notes', profile_home: '/profile' }
+  }
+
+  it('a delayed slash cannot use a later draft, even if it armed the same model', async () => {
+    const { handle, omarSocket } = await bootProfileRailOmar()
+    armDraftPersistent(draftScope(), 'gpt-a')
+    const pending = handle.submitText('/goal private')
+    armDraftPersistent(draftScope(), 'gpt-a')
+    await expect(pending).resolves.toBe(false)
+    expect(calls(omarSocket)).not.toContain('session.create')
+    expect(calls(omarSocket)).not.toContain('slash.exec')
+  })
+
+  it('does not upload or send when the profile changes during confirmation', async () => {
+    const { handle, omarSocket, primary } = await bootProfileRailOmar()
+    $newChatRoute.set({ connectionId: SOURCE_ID, profile: 'omar', targetProfile: 'backend' })
+    armDraftPersistent(draftScope(), 'gpt-a')
+    omarSocket.request.mockImplementation(async (method, params = {}) => {
+      const reply = answer(omarSocket, method, params)
+      if (method === 'session.create') {
+        return { ...reply, info: { model: 'gpt-a', provider: 'relay' } }
+      }
+      if (method === 'config.set') {
+        selectProfile('default')
+        return { key: params.key, scope: 'session', value: true }
+      }
+
+      return reply
+    })
+    await expect(handle.submitText('private', { attachments: [file] })).resolves.toBe(false)
+    for (const method of ['session.create', 'config.set', 'session.close']) {
+      expect(omarSocket.request).toHaveBeenCalledWith(method, expect.objectContaining({ profile: 'backend' }))
+    }
+    for (const socket of [primary, ...sockets]) {
+      expect(calls(socket)).not.toContain('file.attach')
+      expect(calls(socket)).not.toContain('prompt.submit')
+    }
+  })
+
+  it.each(['first prompt', '/goal first prompt'])('confirms Persistent on the creating owner before %s', async text => {
+    const { handle, omarSocket } = await bootProfileRailOmar()
+    armDraftPersistent(draftScope(), 'gpt-a')
+    omarSocket.request.mockImplementation(async (method, params = {}) => {
+      const reply = answer(omarSocket, method, params)
+      if (method === 'session.create') {
+        return { ...reply, info: { model: 'gpt-a', provider: 'relay' } }
+      }
+      if (method === 'config.set') {
+        return { key: params.key, scope: 'session', value: true }
+      }
+      if (method === 'config.get' && params.key === 'persistent_reasoning') {
+        return { key: params.key, scope: 'session', value: true }
+      }
+      if (method === 'file.attach') {
+        return { attached: true, ref_text: '@notes' }
+      }
+      if (method === 'slash.exec') {
+        return { type: 'send', message: 'first prompt' }
+      }
+
+      return reply
+    })
+    const slash = text.startsWith('/')
+    await expect(handle.submitText(text, slash ? {} : { attachments: [file] })).resolves.toBe(true)
+    expect(persistentShown($persistentByChat.get(), $persistentChatOf.get(), RUNTIME_ID)).toBe(true)
+    expect(omarSocket.request).toHaveBeenCalledWith(
+      'config.set',
+      expect.objectContaining({
+        key: 'persistent_reasoning',
+        profile: 'omar',
+        session_id: RUNTIME_ID,
+        value: true
+      })
+    )
+    expect(
+      calls(omarSocket).filter(method =>
+        ['session.create', 'config.set', 'slash.exec', 'file.attach', 'prompt.submit'].includes(method)
+      )
+    ).toEqual(['session.create', 'config.set', slash ? 'slash.exec' : 'file.attach', 'prompt.submit'])
+  })
 
   it('session.create and both prompt.submit calls ride the SAME conn:homelab::omar socket', async () => {
     const { ambientRequest, handle, omarSocket, primary } = await bootProfileRailOmar()

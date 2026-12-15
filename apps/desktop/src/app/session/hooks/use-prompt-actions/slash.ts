@@ -32,6 +32,7 @@ import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
 import { beginProfilePick } from '@/store/default-profile'
+import { $draftPersistent } from '@/store/draft-persistent'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
@@ -255,6 +256,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
       const initialSelectedId = selectedStoredSessionIdRef.current
       const initialRoutedId = getRoutedStoredSessionId()
+      const armed = $draftPersistent.get()
+      let armedCreation: Promise<null | string> | undefined
 
       let submitted = true
 
@@ -290,6 +293,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           : undefined
 
         if (prepared) {
+          if (!initialStoredId && !initialRuntimeId && armed !== $draftPersistent.get()) {
+            return false
+          }
           return await submitPromptText(prepared.text, {
             ...retryOptions,
             sessionId: initialRuntimeId ?? undefined,
@@ -319,7 +325,36 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       const ensureSessionId = async (sessionHint?: string, preview?: null | string) =>
         resolveTargetSessionId({
           activeRuntimeId: initialRuntimeId,
-          createSession: () => createBackendSessionForSend(preview),
+          createSession: () => {
+            // Grammar discovery can yield before the first command. Never let a late slash consume
+            // another draft's switch; pin the rest of this sequence to the same creation result.
+            if (armedCreation) {
+              return armedCreation
+            }
+            if (armed !== $draftPersistent.get()) {
+              submitted = false
+
+              return Promise.resolve(null)
+            }
+            if (!armed) {
+              return createBackendSessionForSend(preview)
+            }
+            armedCreation = createBackendSessionForSend(preview).then(
+              id => {
+                submitted = submitted && !!id
+
+                return id
+              },
+              () => {
+                // withSlashOutput reports the unavailable session once.
+                submitted = false
+
+                return null
+              }
+            )
+
+            return armedCreation
+          },
           explicitRuntimeId: sessionHint,
           getRuntimeIdForStoredSession,
           requestGateway,

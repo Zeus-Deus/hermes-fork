@@ -1,7 +1,8 @@
-import { act, cleanup, render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { Link, MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { StableNavigateProvider } from '@/app/stable-navigate'
 import { en } from '@/i18n/en'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
@@ -36,7 +37,10 @@ function Harness() {
 function mount() {
   return render(
     <MemoryRouter>
-      <Harness />
+      <StableNavigateProvider>
+        <Harness />
+        <Link to="/other-chat">Switch chat</Link>
+      </StableNavigateProvider>
     </MemoryRouter>
   )
 }
@@ -74,6 +78,22 @@ it('offers the update at the first quiet moment despite tutorial settling and co
   })
   expect($activeTip.get()?.action?.label).toBe('Update now')
   expect(api.mock.calls.some(([request]) => 'method' in request && request.method === 'POST')).toBe(false)
+})
+
+it('keeps the typing grace period when the user switches chats', async () => {
+  $busy.set(true)
+  const view = mount()
+  fireEvent.keyDown(window, { key: 'a' })
+  $busy.set(false)
+  fireEvent.click(view.getByRole('link'))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_000)
+  })
+  expect(api).not.toHaveBeenCalled()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4_000)
+  })
+  expect($activeTip.get()?.action?.label).toBe('Update now')
 })
 
 it('does not turn the quiet-moment check into constant backend polling', async () => {

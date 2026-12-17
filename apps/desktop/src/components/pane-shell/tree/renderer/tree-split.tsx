@@ -21,8 +21,6 @@ import {
 } from 'react'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
-import { useContributions } from '@/contrib/react/use-contributions'
-import { contributionById } from '@/contrib/registry'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
@@ -75,6 +73,7 @@ import {
   type TrackContext
 } from './track-model'
 import { TreeNode } from './tree-node'
+import { usePaneIndex } from './use-pane-index'
 
 /** Only the root row owns sidebar visibility; deeper splits never read a side toggle. */
 const noCollapsedSides = atom<ReadonlySet<TreeSide>>(new Set())
@@ -141,7 +140,8 @@ export function TreeSplit({
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const parentSplitVisible = useSplitVisible()
-  const panes = useContributions('panes')
+  const subtreeIds = useMemo(() => allPaneIds(node), [node])
+  const panes = usePaneIndex(subtreeIds)
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
   const narrow = useStore($narrowViewport)
@@ -178,7 +178,7 @@ export function TreeSplit({
   // runtime plugin's pane collapses until the plugin loads, then appears; no
   // placeholder flash — when a chrome toggle hides it, or when the viewport
   // is narrow and the pane is collapsible (edge overlay instead).
-  const paneFor = (id: string) => contributionById(panes, id)
+  const paneFor = (id: string) => panes.get(id)
 
   // Layout-edit mode (in Advanced) forces toggle-hidden panes (terminal off,
   // review/preview closed) visible so they're rearrangeable — only truly-absent

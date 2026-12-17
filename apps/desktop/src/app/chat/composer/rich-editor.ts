@@ -707,12 +707,16 @@ export function placeCaretEnd(element: HTMLElement) {
     return
   }
 
-  const range = document.createRange()
+  // Clearing and then re-adding a range forces two selection updates over the
+  // dirty transcript on a chat switch. Collapse straight to the end, and not at
+  // all when the caret is there. Read off the range: `isCollapsed` forces layout.
+  const end = element.childNodes.length
+  const current = selection?.rangeCount === 1 ? selection.getRangeAt(0) : null
 
-  range.selectNodeContents(element)
-  range.collapse(false)
-  selection?.removeAllRanges()
-  selection?.addRange(range)
+  if (!current?.collapsed || current.startContainer !== element || current.startOffset !== end) {
+    selection?.collapse(element, end)
+  }
+
   revealCaret(element)
 }
 

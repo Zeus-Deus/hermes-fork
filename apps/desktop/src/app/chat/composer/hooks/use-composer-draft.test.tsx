@@ -89,6 +89,25 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     $connection.set(null)
   })
 
+  it('restores text without waking attachment consumers on an empty-to-empty switch', () => {
+    stashSessionDraft('session-B', 'second draft', [])
+    const text = vi.fn()
+    const view = (key: string) => (
+      <ProbeHarness activeQueueSessionKey={key} onLayoutSnapshot={vi.fn()} onTextSnapshot={text} sessionId={key} />
+    )
+    const { rerender } = render(view('session-A'))
+    const changed = vi.fn()
+    const stop = mainComposerScope.$attachments.listen(changed)
+
+    try {
+      rerender(view('session-B'))
+      expect(text).toHaveBeenLastCalledWith('second draft')
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
+      stop()
+    }
+  })
+
   it('clears the outgoing session attachments by the layout phase right after switching sessions', () => {
     const attachmentA: ComposerAttachment = { id: 'url-A', kind: 'url', label: 'A' }
     stashSessionDraft('session-A', 'hi from A', [attachmentA])

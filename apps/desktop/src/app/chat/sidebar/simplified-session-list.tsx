@@ -576,8 +576,10 @@ function SessionRowTrailingMeta({
 
 interface SessionRowProps extends Omit<
   SimplifiedSessionListProps,
-  'sessions' | 'activeSessionId' | 'cap' | 'contextSessions' | 'onReorder'
+  'sessions' | 'activeSessionId' | 'ambiguousIds' | 'cap' | 'contextSessions' | 'onReorder' | 'pinnedIds'
 > {
+  ambiguous: boolean
+  pinned: boolean
   row: SessionInfo
   selected: boolean
   surface: ListSurface
@@ -786,6 +788,8 @@ function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolea
 }
 
 function StoredSessionRow({
+  ambiguous,
+  pinned,
   row,
   selected,
   surface,
@@ -839,8 +843,6 @@ function StoredSessionRow({
     }
   }, [])
 
-  const pinned = props.pinnedIds.has(sessionRowKey(row))
-  const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
   // and its menus stand down (see the twin guard below). A provisional new-chat row renders
@@ -1231,10 +1233,12 @@ const ROW_DRAG_SENSOR = { activationConstraint: { distance: 6 } }
 
 /** A flat v2 list: owner-qualified keys, live status marks and the desktop's row menu. */
 export function SimplifiedSessionList({
+  ambiguousIds,
   cap,
   // The list's own context, never a row's: every list is handed the whole pool, so passing it on
   // would redraw every row whenever any chat anywhere changes.
   contextSessions,
+  pinnedIds,
   sessions,
   activeSessionId,
   onReorder,
@@ -1272,7 +1276,7 @@ export function SimplifiedSessionList({
   const foldStatusOf = new Map(sessions.map((row, index) => [row.id, foldStatus[index]]))
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
-  const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
+  const isPinned = (row: SessionInfo) => pinnedIds.has(sessionRowKey(row))
   const [expandedBranchParents, setExpandedBranchParents] = useState<Record<string, boolean>>({})
 
   // Chats opened from past the fold, most recent first: they stay put after the user moves on
@@ -1394,7 +1398,7 @@ export function SimplifiedSessionList({
   const droppable = (key: string) => {
     const row = byKey.get(key)
 
-    return Boolean(row && !row.provisional && !props.ambiguousIds.has(row.id) && !props.pinPending?.(row))
+    return Boolean(row && !row.provisional && !ambiguousIds.has(row.id) && !props.pinPending?.(row))
   }
 
   // Let go over Pinned, a chat is pinned: the row menu's Pin, by hand.
@@ -1439,9 +1443,11 @@ export function SimplifiedSessionList({
       const parentRow = (
         <Row
           {...props}
+          ambiguous={ambiguousIds.has(cluster.parent.id)}
           key={parentKey}
           now={now}
           onMove={rowSortable ? moveRow : undefined}
+          pinned={isPinned(cluster.parent)}
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
           selected={isRowSelected(cluster.parent)}
@@ -1468,10 +1474,12 @@ export function SimplifiedSessionList({
             {visible.map(branch => (
               <SessionRow
                 {...props}
+                ambiguous={ambiguousIds.has(branch.id)}
                 branchDepth={cluster.nesting.get(branch.id)?.depth}
                 branchParent={cluster.nesting.get(branch.id)?.parent ?? cluster.parent}
                 key={sessionRowKey(branch)}
                 now={now}
+                pinned={isPinned(branch)}
                 row={branch}
                 selected={isSelected(branch)}
                 surface={surface}

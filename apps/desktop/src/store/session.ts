@@ -1209,6 +1209,8 @@ export const $resumeFailedSessionId = atom<string | null>(null)
 export const $resumeReattachSessionId = atom<string | null>(null)
 export interface SessionResumeRequest {
   authoritativeSnapshot?: boolean
+  /** This foreground open just moved the main route, not a recovery or tile refresh. */
+  navigation?: boolean
   ownerRoute?: SessionOwnerRoute
   sequence: number
   sessionId: string
@@ -1261,6 +1263,20 @@ function rememberSessionOwnerHint(sessionId: string, route: SessionOwnerRoute): 
   }
 
   const key = sessionOwnerHintKey(id, normalized)
+  // Plugin open and route resume can record the same hint back to back.
+  // Only the newest entry is a no-op: touching an older route must still
+  // move it to the end of the persisted eviction order.
+  const previous = sessionOwnerHints.get(key)?.route
+
+  if (
+    previous &&
+    previous.mode === normalized.mode &&
+    previous.targetProfile === normalized.targetProfile &&
+    [...sessionOwnerHints.keys()].at(-1) === key
+  ) {
+    return false
+  }
+
   sessionOwnerHints.delete(key)
   sessionOwnerHints.set(key, { id, route: normalized })
 
@@ -1322,28 +1338,24 @@ export function setSessionOwnerHint(sessionId: string, route: SessionOwnerRoute)
   }
 }
 
-/** Drop every hint naming `connectionId` — the registry no longer has it, so
- *  nothing can dial that route again (fail-closed would otherwise pin those
- *  sessions to a dead source forever). */
-export function forgetSessionOwnerHintsForConnection(connectionId: string): void {
-  const id = connectionId.trim()
+function dropOwnerHints(matches: (id: string, route: SessionOwnerRoute) => boolean): void {
+  const before = sessionOwnerHints.size
 
-  if (!id) {
-    return
-  }
-
-  let changed = false
-
-  for (const [key, entry] of [...sessionOwnerHints]) {
-    if (entry.route.connectionId === id) {
+  for (const [key, entry] of sessionOwnerHints) {
+    if (matches(entry.id, entry.route)) {
       sessionOwnerHints.delete(key)
-      changed = true
     }
   }
 
-  if (changed) {
+  if (sessionOwnerHints.size !== before) {
     persistSessionOwnerHints()
   }
+}
+
+/** Removed connections must not pin sessions to an unreachable socket. */
+export function forgetSessionOwnerHintsForConnection(connectionId: string): void {
+  const id = connectionId.trim()
+  dropOwnerHints((_, route) => route.connectionId === id)
 }
 
 /** Drop every persisted route for one session. Untagged rows are owned by the
@@ -1351,23 +1363,7 @@ export function forgetSessionOwnerHintsForConnection(connectionId: string): void
  * later resume onto a different connection. */
 export function forgetSessionOwnerHintsForSession(sessionId: string): void {
   const id = sessionId.trim()
-
-  if (!id) {
-    return
-  }
-
-  let changed = false
-
-  for (const [key, entry] of [...sessionOwnerHints]) {
-    if (entry.id === id) {
-      sessionOwnerHints.delete(key)
-      changed = true
-    }
-  }
-
-  if (changed) {
-    persistSessionOwnerHints()
-  }
+  dropOwnerHints(storedId => storedId === id)
 }
 
 /** Exact route carried by a connection-tagged row. An untagged row deliberately
@@ -1678,7 +1674,7 @@ export const setResumeReattachSessionId = (next: Updater<string | null>) => upda
 export const requestSessionResume = (
   sessionId: string,
   ownerRoute?: SessionOwnerRoute,
-  options?: { authoritativeSnapshot?: boolean }
+  options?: Pick<SessionResumeRequest, 'authoritativeSnapshot' | 'navigation'>
 ) => {
   const id = sessionId.trim()
 
@@ -1702,6 +1698,7 @@ export const requestSessionResume = (
 
   $sessionResumeRequest.set({
     ...(options?.authoritativeSnapshot ? { authoritativeSnapshot: true } : {}),
+    ...(options?.navigation ? { navigation: true } : {}),
     ...(ownerRoute ? { ownerRoute: { ...ownerRoute } } : {}),
     sequence: ++sessionResumeRequestSequence,
     sessionId: id

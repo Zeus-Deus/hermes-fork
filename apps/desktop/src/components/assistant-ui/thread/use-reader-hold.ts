@@ -5,15 +5,63 @@ import { threadScrollEndTolerance } from '@/store/thread-scroll'
 
 import { threadScrollDistanceFromElement } from './use-thread-bottom-follow'
 
+// Browsers may quantize a requested scrollTop to a nearby device-pixel
+// boundary. use-stick-to-bottom otherwise compares the lower actual value to
+// the integer target forever, re-requesting the same instant scroll every
+// frame. Treat a subpixel remainder as achieved; larger gaps still follow new
+// streamed content normally.
+export const SCROLL_TARGET_EPSILON_PX = 0.5
+
+// True while the user holds a non-collapsed text selection inside the
+// transcript. use-stick-to-bottom only pauses for a selection while the mouse
+// button is still down — a selection that persists after mouse-up must also
+// pin the viewport, or streaming growth yanks it out from under the user
+// (#115464). A collapsed caret (or a selection outside the transcript, e.g.
+// in the composer) never pins.
+export function hasTranscriptTextSelection(scrollElement?: Element | null): boolean {
+  if (typeof document === 'undefined') {
+    return false
+  }
+
+  const selection = document.getSelection()
+
+  // Check DOM range collapse before `selection.isCollapsed`: in Blink,
+  // `DOMSelection.isCollapsed` triggers a synchronous style/layout update on a
+  // dirty transcript even when the caret is collapsed in the composer.
+  if (
+    !selection ||
+    selection.rangeCount === 0 ||
+    (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) ||
+    selection.isCollapsed
+  ) {
+    return false
+  }
+
+  if (!scrollElement) {
+    return true
+  }
+
+  const { anchorNode, focusNode } = selection
+
+  return Boolean((anchorNode && scrollElement.contains(anchorNode)) || (focusNode && scrollElement.contains(focusNode)))
+}
+
+export const resolveThreadScrollTarget: GetTargetScrollTop = (targetScrollTop, { scrollElement }) => {
+  if (hasTranscriptTextSelection(scrollElement)) {
+    return scrollElement.scrollTop
+  }
+
+  const currentScrollTop = scrollElement.scrollTop
+  const remaining = targetScrollTop - currentScrollTop
+
+  return remaining >= 0 && remaining <= SCROLL_TARGET_EPSILON_PX ? currentScrollTop : targetScrollTop
+}
+
 // The stick library also reports “at bottom” within 70px and re-locks on
 // shrink. Neither means a reader has returned to the end. Gate its target
 // synchronously (including pending animation frames), and publish the same
 // decision to the jump button, paging and scrollback release.
-export function useReaderHold(
-  historical: boolean,
-  resolve: GetTargetScrollTop,
-  hasTranscriptTextSelection: (el: HTMLElement | null) => boolean
-) {
+export function useReaderHold(historical: boolean) {
   const [reading, setReading] = useState(false)
   const history = useRef(historical)
   history.current = historical
@@ -38,9 +86,9 @@ export function useReaderHold(
       if (history.current || hold.active) {
         return context.scrollElement.scrollTop
       }
-      return resolve(target, context)
+      return resolveThreadScrollTarget(target, context)
     },
-    [hold, resolve]
+    [hold]
   )
 
   // use-stick-to-bottom owns scrollTop (single writer): follow while locked,
@@ -63,7 +111,7 @@ export function useReaderHold(
 
       return scrollToBottom(...args)
     },
-    [hasTranscriptTextSelection, hold, scrollRef, scrollToBottom]
+    [hold, scrollRef, scrollToBottom]
   )
 
   const onFoldToggle = useFoldHold(hold, scrollRef)

@@ -14,6 +14,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $connection,
+  $freshDraftReady,
   $gatewayState,
   $selectedStoredSessionId,
   $sessions,
@@ -149,6 +150,7 @@ describe('PortalSidebar session click', () => {
   afterEach(() => {
     cleanup()
     $sessionTiles.set([])
+    $freshDraftReady.set(false)
     $fleetRoster.set(null)
     $sessions.set([])
     $selectedStoredSessionId.set(null)
@@ -172,6 +174,19 @@ describe('PortalSidebar session click', () => {
       request.mockRestore()
       await waitFor(() => expect(mark()).toBe('idle'))
     }
+  })
+
+  it('does not rebuild unrelated stored chats when a new main draft appears or disappears', () => {
+    const { container } = mount()
+    const drafts = () => container.querySelectorAll('.portal-session-row[data-provisional="true"]')
+    expect(drafts()).toHaveLength(0)
+    expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
+    renders.rows = 0
+    act(() => $freshDraftReady.set(true))
+    expect(drafts()).toHaveLength(1)
+    act(() => $freshDraftReady.set(false))
+    expect(drafts()).toHaveLength(0)
+    expect(renders.rows).toBe(0)
   })
 
   it('re-renders only the agents a click leaves and lands on, not every agent and chat', () => {

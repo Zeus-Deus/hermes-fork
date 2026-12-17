@@ -1,4 +1,4 @@
-import { ThreadPrimitive, useAuiEvent, useAuiState } from '@assistant-ui/react'
+import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import {
@@ -16,11 +16,7 @@ import {
   useRef,
   useState
 } from 'react'
-import {
-  type Animation,
-  type GetTargetScrollTop,
-  type ScrollToBottom
-} from 'use-stick-to-bottom'
+import type { Animation, ScrollToBottom } from 'use-stick-to-bottom'
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -58,13 +54,13 @@ import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommi
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
-import { holdSessionSwitching } from './session-switching'
+import { holdSessionSwitching, releaseHiddenTranscriptCaret, scrollRestoreNeedsMask } from './session-switching'
 import { TranscriptOpening } from './transcript-opening'
-import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
+import { matchesTranscriptOwner, resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { SettledTurnAuiGate } from './turn-aui-gate'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
-import { type ReaderHold, useReaderHold } from './use-reader-hold'
+import { hasTranscriptTextSelection, type ReaderHold, SCROLL_TARGET_EPSILON_PX, useReaderHold } from './use-reader-hold'
 import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import {
@@ -75,10 +71,15 @@ import {
 } from './use-thread-backfill'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
 import { hasInlineEditor, isScrollbarThumbDragging, useThreadResizePin } from './use-thread-resize-pin'
+import { shouldSnapOnRunStart, useThreadRunStartSnap } from './use-thread-run-start-snap'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
+import { useTranscriptSelector } from './use-transcript-selector'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
+
+export { hasTranscriptTextSelection, resolveThreadScrollTarget } from './use-reader-hold'
+export { RUN_START_SNAP_THRESHOLD_PX, shouldSnapOnRunStart } from './use-thread-run-start-snap'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -192,67 +193,6 @@ export const transcriptBackfillFrameCount = (
   step = BACKFILL_STEP,
   budget = RENDER_BUDGET
 ): number => Math.ceil(Math.max(0, budget - firstPaint) / step)
-
-// Browsers may quantize a requested scrollTop to a nearby device-pixel
-// boundary. use-stick-to-bottom otherwise compares the lower actual value to
-// the integer target forever, re-requesting the same instant scroll every
-// frame. Treat a subpixel remainder as achieved; larger gaps still follow new
-// streamed content normally.
-const SCROLL_TARGET_EPSILON_PX = 0.5
-
-// True while the user holds a non-collapsed text selection inside the
-// transcript. use-stick-to-bottom only pauses for a selection while the mouse
-// button is still down — a selection that persists after mouse-up must also
-// pin the viewport, or streaming growth yanks it out from under the user
-// (#115464). A collapsed caret (or a selection outside the transcript, e.g.
-// in the composer) never pins.
-export function hasTranscriptTextSelection(scrollElement?: Element | null): boolean {
-  if (typeof document === 'undefined') {
-    return false
-  }
-
-  const selection = document.getSelection()
-
-  // Check DOM range collapse before `selection.isCollapsed`: in Blink,
-  // `DOMSelection.isCollapsed` triggers a synchronous style/layout update on a
-  // dirty transcript even when the caret is collapsed in the composer.
-  if (
-    !selection ||
-    selection.rangeCount === 0 ||
-    (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) ||
-    selection.isCollapsed
-  ) {
-    return false
-  }
-
-  if (!scrollElement) {
-    return true
-  }
-
-  const { anchorNode, focusNode } = selection
-
-  return Boolean((anchorNode && scrollElement.contains(anchorNode)) || (focusNode && scrollElement.contains(focusNode)))
-}
-
-export const resolveThreadScrollTarget: GetTargetScrollTop = (targetScrollTop, { scrollElement }) => {
-  if (hasTranscriptTextSelection(scrollElement)) {
-    return scrollElement.scrollTop
-  }
-
-  const currentScrollTop = scrollElement.scrollTop
-  const remaining = targetScrollTop - currentScrollTop
-
-  return remaining >= 0 && remaining <= SCROLL_TARGET_EPSILON_PX ? currentScrollTop : targetScrollTop
-}
-
-/** Near-bottom slack for a run-start snap. Wider than the subpixel epsilon
- *  use-stick-to-bottom uses for resize follow — a follow-up sent a line or two
- *  off the bottom should still track, but a reader in history must not yank. */
-export const RUN_START_SNAP_THRESHOLD_PX = 64
-
-export function shouldSnapOnRunStart(remainingPx: number, thresholdPx = RUN_START_SNAP_THRESHOLD_PX): boolean {
-  return remainingPx < thresholdPx
-}
 
 // True when the pin-to-bottom settle should re-arm. A same-session refresh
 // (transcript briefly emptied and repopulated under the same key) must keep
@@ -442,6 +382,7 @@ interface TurnRowProps {
   beforeFork?: boolean
   components: ThreadMessageComponents
   estimatedHeightPx: number
+  followedByPrompt: boolean
   group: MessageGroup
   resetKey: string
   virtualized: boolean
@@ -476,7 +417,7 @@ interface TurnRowProps {
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
 // WebKit never skips: only Chromium moves scrollTop to make up for a remembered
 // height that went stale, so a small scroll up threw a Safari reader far away.
-const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, followedByPrompt, group, resetKey, virtualized }: TurnRowProps) {
   const singleId = group.kind === 'turn' ? null : group.id
   const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])
   const gateIds = group.kind === 'turn' ? group.ids : standaloneIds!
@@ -503,6 +444,11 @@ const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightP
             >
               <ResponseMessages components={components} ids={group.ids} />
             </div>
+          ) : followedByPrompt ? (
+            // A newest page can start in the previous answer. Use the same
+            // work log as when its prompt is loaded, rather than mounting every
+            // completed tool and folding it only when the reader scrolls up.
+            <ResponseMessages components={components} ids={gateIds} key={group.id} />
           ) : (
             // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
             <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
@@ -543,19 +489,26 @@ function SecondaryTitlebarStrip() {
 }
 
 function TranscriptEdgeButton({
-  label,
-  marginClass,
+  edge,
   onClick,
+  paged,
   visible
 }: {
-  label: string
-  marginClass: string
+  edge: 'earlier' | 'newer'
   onClick: () => void
+  paged?: boolean
   visible: boolean
 }) {
+  const { t } = useI18n()
+
   if (!visible) {
     return null
   }
+
+  // A paged tail may fit before the first backfill. Put spare space above
+  // it, not below the reply that the reader just opened.
+  const marginClass =
+    edge === 'earlier' ? cn('mb-(--conversation-turn-gap)', paged && 'mt-auto') : 'mt-(--conversation-turn-gap)'
 
   return (
     <button
@@ -566,7 +519,7 @@ function TranscriptEdgeButton({
       onClick={onClick}
       type="button"
     >
-      {label}
+      {edge === 'earlier' ? t.assistant.thread.showEarlier : t.assistant.thread.showNewer}
     </button>
   )
 }
@@ -889,26 +842,6 @@ function useThreadLoadingMask(scrollRef: RefObject<HTMLElement | null>, paneVisi
   }, [paneVisible, scrollRef, sessionLoading])
 }
 
-// New run → snap to the latest turn only when already near the bottom.
-function useThreadRunStartSnap(
-  restoringReply: () => boolean,
-  cancelRestoreRef: RefObject<(() => void) | null>,
-  scrollRef: RefObject<HTMLElement | null>,
-  scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
-): void {
-  useAuiEvent('thread.runStart', () => {
-    if (restoringReply()) {
-      return
-    }
-    cancelRestoreRef.current?.()
-    const el = scrollRef.current
-
-    if (el && shouldSnapOnRunStart(el.scrollHeight - el.scrollTop - el.clientHeight)) {
-      scrollToBottomUnlessSelecting('instant')
-    }
-  })
-}
-
 function isScrollbackReleaseBusy(
   loadSettledRef: RefObject<boolean>,
   restoreFromBottomRef: RefObject<unknown>,
@@ -940,6 +873,50 @@ function useTranscriptPaneBudget() {
   return { paneBudget: transcriptPaneBudget(mountedPanes, paneHidden), paneHidden, paneVisible }
 }
 
+function useTranscriptStructure() {
+  const { owner } = useTranscriptWindow()
+  // Select the strings separately. The structural one (ids/roles/count)
+  // changes only when messages are added/removed/swapped — it keys the error
+  // boundaries and the row identity. The WEIGHT one (parts + character cost)
+  // ticks while a streaming turn appends content — it feeds only the render
+  // budget. Folding weights into the structural key handed every boundary a
+  // new resetKey per appended part, which reconciled every turn's subtree on
+  // every tick (measured: 540 wasted Block renders per explain() sample with
+  // two threads streaming).
+  const committedStructure = useTranscriptSelector(({ extras, messages }) => {
+    // The adapter publishes after commit. Treat the outgoing rows as absent
+    // instead of laying them out and restoring the new chat against them.
+
+    // Standalone threads have no destination key to compare; the runtime
+    // itself owns their history (sessionId may be the transient runtime id).
+    if (owner && !matchesTranscriptOwner(owner, extras)) {
+      // An incoming runtime is not an empty chat. In particular, don't
+      // mount chat.empty contributions until its own rows are known.
+      return null
+    }
+
+    return messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
+  })
+
+  const weightSignature = useTranscriptSelector(({ messages }) =>
+    messages.map(message => messagePaintWeight(message.content)).join(',')
+  )
+
+  const heightSignature = useTranscriptSelector(({ messages }) =>
+    messages.map(message => messageHeightEntry(message.content)).join(',')
+  )
+
+  // Row structure is memoized on the STRUCTURAL signature only, so streaming
+  // part-appends can't churn group identity (that would defeat the rows memo
+  // below on every tick). Weights are folded in separately for the budget.
+  const structuralSignature = committedStructure ?? ''
+  const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
+  const identitySignature = useTranscriptSelector(({ messages }) => transcriptIdentitySignature(messages))
+  const empty = committedStructure !== null && groups.length === 0
+
+  return { empty, groups, heightSignature, identitySignature, structuralSignature, weightSignature }
+}
+
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
@@ -950,40 +927,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   sessionKey,
   sessionLoading = false
 }) => {
-  // TWO signatures, deliberately split. The STRUCTURAL one (ids/roles/count)
-  // changes only when messages are added/removed/swapped — it keys the error
-  // boundaries and the row identity. The WEIGHT one (parts + character cost)
-  // ticks while a streaming turn appends content — it feeds only the render
-  // budget. Folding weights into the structural key handed every boundary a
-  // new resetKey per appended part, which reconciled every turn's subtree on
-  // every tick (measured: 540 wasted Block renders per explain() sample with
-  // two threads streaming).
-  const structuralSignature = useAuiState(s =>
-    s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
-  )
-
-  const weightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
-  )
-  const heightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messageHeightEntry(message.content)).join(',')
-  )
-
-  const { t } = useI18n()
-  // Row structure is memoized on the STRUCTURAL signature only, so streaming
-  // part-appends can't churn group identity (that would defeat the rows memo
-  // below on every tick). Weights are folded in separately for the budget.
-  const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
-  const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
+  const { empty, groups, heightSignature, identitySignature, structuralSignature, weightSignature } =
+    useTranscriptStructure()
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
-  const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
+  const renderEmpty = empty && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
     useTranscriptWindow()
 
-  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
-    isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
-  )
+  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(isHistorical)
   const { contentRef, scrollRef, stopScroll } = stick
 
   const { paneBudget, paneHidden, paneVisible } = useTranscriptPaneBudget()
@@ -1204,6 +1156,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // session's live state and must not file it under the new key).
   const restoredContentKeyRef = useRef<string | null | undefined>(undefined)
   const restoreCommit = useRestoreCommitTracker(paneVisible, renderBudget, structuralSignature)
+  const retainedSettledRef = useRef(false)
 
   const foldReader = useThreadResizePin({
     clearanceRef,
@@ -1215,6 +1168,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     loadSettledRef,
     paneVisible,
     restoringReply,
+    settleActiveRef,
     stick
   })
 
@@ -1250,11 +1204,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       return
     }
 
-    // A kept-alive Bot pane can shrink its render budget or refresh messages
-    // while hidden. Preserve its last visible position, not that background
-    // layout, and re-arm the normal restore loop when the pane is revealed.
-    // The outgoing visible effect's cleanup has already saved its position.
+    // The outgoing cleanup saved the last visible position. Never measure a
+    // hidden pane: its render budget can shrink and messages can change.
     if (!paneVisible) {
+      releaseHiddenTranscriptCaret(el)
+      retainedSettledRef.current = loadSettledRef.current
       loadSettledRef.current = false
       restoredContentKeyRef.current = null
       restoreFromBottomRef.current = null
@@ -1265,6 +1219,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // Cleanup belongs to the subscription owner, not the newly active globals.
     const storageKey = scrollStorageKey
     const sessionSwitched = settleKeyRef.current !== sessionKey || restoredStorageKeyRef.current !== storageKey
+    const settledReveal = retainedSettledRef.current && !sessionSwitched
+    retainedSettledRef.current = false
     restoredStorageKeyRef.current = storageKey
 
     const plan = planThreadScrollRestore(
@@ -1355,6 +1311,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // it again after holdSessionSwitching would lay out the styles that hold just invalidated, and
     // the baseline must describe the frame before the switch mask (HADESK-1008).
     const initialMetrics = readThreadScrollResizeMetrics(el, clearanceRef.current)
+    // Whether this restore moves anything has to be judged before the target
+    // is written: afterwards every bottom restore looks like a no-op.
+    const maskRestore = scrollRestoreNeedsMask(
+      { ...initialMetrics, scrollTop: el.scrollTop },
+      remembered,
+      settledReveal
+    )
     const initialAppliedTop = applyTarget(el, initialMetrics)
     const initialScrollTop = initialAppliedTop ?? el.scrollTop
     restoreCommit.markApplied(initialMetrics.scrollHeight)
@@ -1365,8 +1328,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     loadSettledRef.current = false
     // The rows are in and about to be glued to their target: theme CSS may
-    // hide this phase (data-session-switching) so the jump never paints.
-    const releaseSwitching = holdSessionSwitching(el)
+    // hide this phase (data-session-switching) so the jump never paints. A
+    // viewport that already sat on its target has no jump to hide.
+    const releaseSwitching = maskRestore ? holdSessionSwitching(el) : () => {}
 
     // An anchor captured for the OUTGOING transcript must not be applied to
     // this one — a switch owns the position outright. The empty→non-empty
@@ -1378,7 +1342,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     let frame = 0
     let stableFrames = 0
-    let lastHeight = -1
+    // Compare the first frame against the actual landing, not a sentinel.
+    let lastHeight = initialMetrics.scrollHeight
 
     settleActiveRef.current = true
 
@@ -1410,9 +1375,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // frame cap (~270–500 ms) — HADESK-620. The initial apply already glued
       // the viewport to the bottom; release after that first frame and let
       // bottom-follow handle the growth.
-      if (frame === 0 && target.kind === 'bottom' && isRunningRef.current) {
-        releaseSwitching()
-      }
+      const releaseRunning = frame === 0 && target.kind === 'bottom' && isRunningRef.current
 
       // One confirming frame is enough once backfill waits for settle. Two
       // extra equal-height frames were another full layout of the transcript.
@@ -1446,6 +1409,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         }
 
         return
+      }
+
+      // Change the viewport's visibility only after this frame's final read.
+      if (releaseRunning) {
+        releaseSwitching()
       }
 
       rafId = requestAnimationFrame(settle)
@@ -1808,18 +1776,21 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   useLayoutEffect(() => {
     const appliedInCommit = restoreCommit.takeApplied()
-    const capturedAnchor = restoreFromBottomRef.current
 
-    if (windowCommitRef.current === structuralSignature) {
+    // A covered chat may have content-visibility:hidden. Reading its geometry
+    // would force layout of the very tree the cover is meant to skip.
+    if (!paneVisible || windowCommitRef.current === structuralSignature) {
       return
     }
+
+    const capturedAnchor = restoreFromBottomRef.current
 
     windowCommitRef.current = null
 
     const el = scrollRef.current
     const restoreFromBottom = resolvePrependAnchorLanding(capturedAnchor, liveScrollStateRef.current, el, { settled: loadSettledRef.current, target: loadTargetRef.current })
 
-    if (!appliedInCommit && paneVisible && (restoreFromBottom == null || liveScrollStateRef.current.kind === 'bottom')) {
+    if (!appliedInCommit && (restoreFromBottom == null || liveScrollStateRef.current.kind === 'bottom')) {
       applyRestoreRef.current?.()
     }
 
@@ -1838,8 +1809,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         restoreFromBottomRef
       })
     }
-    // renderBudget covers DOM pages; groups.length covers store-window expands.
-  }, [applyRestoreRef, loadTargetRef, scrollRef, renderBudget, restoreCommit, structuralSignature, paneVisible])
+
+    // Paging below must test reachability against this viewport too. A held
+    // scrollbar thumb keeps the captured anchor its release is checked against.
+    if (!isScrollbarThumbDragging(el)) {
+      restoreFromBottomRef.current = restoreFromBottom
+    }
+    // Branch provenance and the REST cursor can arrive after the rows. Their
+    // divider and paging button shift the tail without changing its signature.
+  }, [applyRestoreRef, loadTargetRef, scrollRef, renderBudget, restoreCommit, structuralSignature, paneVisible, branch.visibleIndex, olderAvailable])
 
   // Regrow toward a parked reading offset through the existing paging path.
   // Keep its target intact until reachable; exhaustion releases it at the
@@ -1848,7 +1826,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const el = scrollRef.current
     const restoreFromBottom = restoreFromBottomRef.current
 
-    if (!el || restoreFromBottom == null || el.scrollHeight >= restoreFromBottom) {
+    if (!paneVisible || !el || restoreFromBottom == null || el.scrollHeight >= restoreFromBottom) {
       return
     }
 
@@ -1860,7 +1838,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // climbing the tree may cover the offset on its own, and racing it would
     // only hoard pages. A hidden pane stays put entirely — its budget is
     // clamped to the live tail and the reveal re-runs this effect.
-    if (renderBudget < paneBudget || !paneVisible) {
+    if (renderBudget < paneBudget) {
       return
     }
 
@@ -1918,6 +1896,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         <TurnRow
           components={components}
           estimatedHeightPx={estimateGroupIntrinsicHeightPx(heightWeight)}
+          followedByPrompt={group.kind === 'standalone' && visibleGroups[indexInVisible + 1]?.kind === 'turn'}
           group={group}
           key={key}
           resetKey={structuralSignature}
@@ -1963,9 +1942,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           ref={contentRef as React.RefCallback<HTMLDivElement>}
         >
           <TranscriptEdgeButton
-            label={t.assistant.thread.showEarlier}
-            marginClass="mb-(--conversation-turn-gap)"
+            edge="earlier"
             onClick={showEarlier}
+            paged={olderAvailable}
             visible={!renderEmpty && (hiddenCount > 0 || olderAvailable)}
           />
           <TranscriptOpening callLines={!(hiddenCount > 0 || olderAvailable)} fork={branch.fork} renderEmpty={renderEmpty} />
@@ -1975,8 +1954,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
             <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
-            label={t.assistant.thread.showNewer}
-            marginClass="mt-(--conversation-turn-gap)"
+            edge="newer"
             onClick={showNewer}
             visible={!renderEmpty && isHistorical && newerAvailable}
           />

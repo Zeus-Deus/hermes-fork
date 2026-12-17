@@ -521,7 +521,12 @@ export function useComposerDraft({
       })
     }
 
-    attachmentScope.$attachments.set(cloneAttachments(attachments))
+    // Swapping two fileless drafts must not schedule another synchronous
+    // composer render. Keep explicit submit/clear notifications unchanged.
+    if (attachments.length || attachmentScope.$attachments.get().length) {
+      attachmentScope.$attachments.set(cloneAttachments(attachments))
+    }
+
     paintDraft(text, false, preserveFocusedCaret)
   }
 

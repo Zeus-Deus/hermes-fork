@@ -235,7 +235,7 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
-import { applyWarmEntryMessages, resolveWarmPaintMessages } from './warm-resume'
+import { applyWarmEntryMessages, readyLiveResumeRow, resolveWarmPaintMessages } from './warm-resume'
 
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
@@ -1254,7 +1254,8 @@ export function useSessionActions({
       // The click-time read paints when it lands, not when the gateway swap below settles.
       const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? entryRestScope : undefined, hoistedColdPrefetch, listedStored?.id)
 
-      const storedForProfile = await resolveStoredSession(storedSessionId, ownerRoute)
+      const ready = readyLiveResumeRow(warmPaintMessages ? warmAtEntry?.state : undefined, capturedOwner, options?.authoritativeSnapshot)
+      const storedForProfile = ready ?? (await resolveStoredSession(storedSessionId, ownerRoute))
       const sessionProfile = storedForProfile?.profile
 
       if (!isCurrentResume()) {
@@ -1272,7 +1273,11 @@ export function useSessionActions({
       const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, ambientConnectionId)
       provisional.paint(sessionRestScope)
 
-      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile).finally(closeEarlyReadPaint)
+      if (ready) {
+        closeEarlyReadPaint()
+      } else {
+        await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile).finally(closeEarlyReadPaint)
+      }
 
       // Request-time routing guard for every session-scoped RPC below. The
       // await above REQUESTS the swap, but by dispatch time the active gateway
@@ -1673,8 +1678,8 @@ export function useSessionActions({
                     liveProjection
                   )
 
-                  // `null` does not depend on `previous`; retrying the live-turn
-                  // reconcile inside the fallback would return `null` again.
+                  // Only the latest cache can establish coverage of live tool
+                  // calls. Do not retry against the older activation snapshot.
                   reconciledCurrentLiveTurn = currentLiveTurn !== null
                   activatedMessages =
                     currentLiveTurn ??

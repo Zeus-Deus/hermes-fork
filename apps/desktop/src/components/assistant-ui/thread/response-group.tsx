@@ -1,4 +1,4 @@
-import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
+import { ThreadPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useCallback, useMemo } from 'react'
@@ -25,6 +25,7 @@ import {
   type TurnWorkSpan,
   TurnWorkSummary
 } from './turn-work-fold'
+import { useTranscriptSelector } from './use-transcript-selector'
 import { VoiceSpokenLines } from './voice-spoken-lines'
 import { FoldToggleContext } from './work-fold-anchor'
 
@@ -184,9 +185,9 @@ export const ResponseMessages = memo(
     // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
     const chatId = useStore(useSessionView().$transcriptStoredId)
     const rowKeys = use(TranscriptRowKeysContext)
-    const signature = useAuiState(s => {
-      const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
-      const resolved = ids.map(id => messageById(s.thread.messages, id))
+    const signature = useTranscriptSelector(({ messages }) => {
+      const receipted = receiptRows(messages, message => responseMessageRole(message) === 'user')
+      const resolved = ids.map(id => messageById(messages, id))
       const rowReceipts = ids.map(id => receipted.get(id))
       const hasVoiceAside = resolved.some(message => message !== undefined && isVoiceAside(message))
       const cached = !hasVoiceAside ? responseSignatureCache.get(ids) : undefined
@@ -209,7 +210,7 @@ export const ResponseMessages = memo(
                   rows: [...renderedRowIds(message), ...(rowReceipts[index] ?? [])],
                   ...(message.role === 'system' &&
                     REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
-                  ...(message.role === 'user' && voiceSlot(s.thread.messages, message))
+                  ...(message.role === 'user' && voiceSlot(messages, message))
                 }
               ]
             : []
@@ -455,11 +456,11 @@ interface CachedFoldSignature {
 const foldSignatureCache = new WeakMap<readonly string[], CachedFoldSignature>()
 
 function useTurnWorkFolds(ids: readonly string[], promptId?: string): readonly StretchWorkFold[] {
-  const signature = useAuiState(s => {
-    const runningTail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+  const signature = useTranscriptSelector(({ isRunning, messages }) => {
+    const runningTail = isRunning ? messages.at(-1)?.id : undefined
     const tailInGroup = runningTail && ids.includes(runningTail) ? runningTail : undefined
-    const promptMessage = promptId ? messageById(s.thread.messages, promptId) : undefined
-    const resolved = ids.map(id => messageById(s.thread.messages, id))
+    const promptMessage = promptId ? messageById(messages, promptId) : undefined
+    const resolved = ids.map(id => messageById(messages, id))
     const cached = foldSignatureCache.get(ids)
 
     if (
@@ -472,7 +473,7 @@ function useTurnWorkFolds(ids: readonly string[], promptId?: string): readonly S
       return cached.signature
     }
 
-    const next = responseTurnWorkFoldSignature(s.thread.messages, ids, promptId, tailInGroup)
+    const next = responseTurnWorkFoldSignature(messages, ids, promptId, tailInGroup)
     foldSignatureCache.set(ids, { messages: resolved, promptId, promptMessage, signature: next, tailInGroup })
 
     return next

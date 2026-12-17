@@ -17,19 +17,21 @@ export const shouldAnchorBeforePrepend = (settled: boolean, target: ThreadScroll
 // in between lands where they scrolled. Their scroll events were measured on
 // the pre-prepend tree, so the live state is their distance from the bottom
 // now. Landing on the recorded "bottom" snapped a reader who scrolled up while
-// a chat was opening back down. A parked restore offset (an unsettled offset
-// load) is not a reader position and keeps its recorded value.
+// a chat was opening back down. A parked restore keeps the saved reading gap,
+// not the height of the outgoing dock baked into the original anchor.
 export function prependLandingFromBottom(
   anchored: number | null,
   reader: ThreadScrollState,
   clientHeight: number,
   load: { settled: boolean; target: ThreadScrollState }
 ): number | null {
-  if (anchored == null || !shouldAnchorBeforePrepend(load.settled, load.target)) {
-    return anchored
+  if (anchored == null) {
+    return null
   }
 
-  return (reader.kind === 'bottom' ? 0 : reader.fromBottom) + clientHeight
+  const position = shouldAnchorBeforePrepend(load.settled, load.target) ? reader : load.target
+
+  return (position.kind === 'bottom' ? 0 : position.fromBottom) + clientHeight
 }
 
 /** Key identifying the commit in which the restore effect applied initialMetrics. */
@@ -43,7 +45,7 @@ export function resolvePrependAnchorLanding(
   el: HTMLElement | null,
   load: { settled: boolean; target: ThreadScrollState }
 ): number | null {
-  const clientHeight = el && anchored != null && shouldAnchorBeforePrepend(load.settled, load.target) ? el.clientHeight : 0
+  const clientHeight = el && anchored != null ? el.clientHeight : 0
 
   return prependLandingFromBottom(anchored, reader, clientHeight, load)
 }

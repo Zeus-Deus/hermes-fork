@@ -40,8 +40,6 @@ import {
 } from '@/components/ui/pane-tab'
 import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
-import { useContributions } from '@/contrib/react/use-contributions'
-import { contributionById } from '@/contrib/registry'
 import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
@@ -107,6 +105,7 @@ import { useStripTabHandlers } from './strip-tab-handlers'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
+import { usePaneIndex } from './use-pane-index'
 import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
@@ -787,7 +786,7 @@ export function TreeGroup({
   // ResizeObserver and --panel-titlebar-* writes so sash drags never invalidate the pane subtree.
   const measuredBelowControls = usePanelTitlebar(ref, topEdge && !portal, Boolean(node.minimized))
   const { menuHitRef, noteMenuHit } = useZoneMenuHit(ref)
-  const panes = useContributions('panes')
+  const panes = usePaneIndex(node.panes)
   const stableHosts = useStablePaneHosts()
   // Coarse drag flag only (set once at drag start/end). The per-frame drop
   // HINT lives in ZoneDropOverlay so a moving pointer re-renders the tiny
@@ -810,7 +809,7 @@ export function TreeGroup({
   // subscription costs nothing on a normal render.
   const paneEpochs = useStore($treePaneEpochs)
 
-  const paneFor = (id: string) => contributionById(panes, id)
+  const paneFor = (id: string) => panes.get(id)
 
   // Unregistered (plugin not loaded), chrome-toggled-off, and narrow-collapsed
   // panes drop out of the header; the active pane falls back to the first

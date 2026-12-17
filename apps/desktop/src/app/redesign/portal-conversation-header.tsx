@@ -1,15 +1,16 @@
 import { useStore } from '@nanostores/react'
 import { useCallback } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
-import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
+import { $workspaceIsPage, SETTINGS_ROUTE } from '@/app/routes'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import type { GroupNode } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
@@ -75,8 +76,8 @@ function shouldShowCompactWorkspacePageNav(opts: {
   minimized?: boolean
   page: boolean
   pageHasNavToggle: boolean
-  pathname: string
   portal: boolean
+  visible: boolean
 }): boolean {
   return (
     opts.portal &&
@@ -84,7 +85,7 @@ function shouldShowCompactWorkspacePageNav(opts: {
     !opts.minimized &&
     opts.active === 'workspace' &&
     opts.page &&
-    !isOverlayView(appViewForPath(opts.pathname)) &&
+    opts.visible &&
     !opts.pageHasNavToggle
   )
 }
@@ -176,7 +177,9 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
   const compact = useStore($widthClass) === 'compact'
-  const { pathname } = useLocation()
+  // LayoutTreeCover already signals when an overlay covers the zones. The
+  // full location would wake every TreeGroup on each chat-to-chat switch.
+  const visible = usePaneVisible()
   const page = useStore($workspaceIsPage)
   const pageHasNavToggle = useStore($pageHasNavToggle)
   const conversationZones = useStore($portalConversationZones)
@@ -274,8 +277,8 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         minimized: node.minimized,
         page,
         pageHasNavToggle,
-        pathname,
-        portal
+        portal,
+        visible
       })
     ) {
       return {
@@ -345,13 +348,19 @@ function simplePageTabChrome(zone: {
       }
 }
 
+function useConversationToolsVisible(paneId: string): boolean {
+  const visible = usePaneVisible()
+  const page = useStore($workspaceIsPage)
+
+  return visible && (paneId !== 'workspace' || !page)
+}
+
 /** Simple mode's floating header strip: the chat list's own show/hide control (always present, so
  *  the list can be folded and restored without the rail), the agent chip host, and the 32px
  *  right-sidebar toggle at the trailing edge (Figma M0/J1/N1). Below wide the chat list is a sheet;
  *  the same control is that sheet's one button (HADESK-318, HADESK-602). */
 function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
-  const { pathname } = useLocation()
-  const page = useStore($workspaceIsPage)
+  const visible = useConversationToolsVisible(paneId)
   const hostId = simpleChatChipHostId(groupId)
   // Stable, so React attaches it once per mount: the chip docks here for as long as the band is up.
   const publishHost = useCallback(
@@ -359,7 +368,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
     [hostId]
   )
 
-  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+  if (!visible) {
     return null
   }
 
@@ -404,10 +413,7 @@ function PortalSimplePanelToggle() {
 /** Trailing controls for stacked Simple chat tabs inside the single 48px header bar: chats toggle
  *  and right side-panel toggle (no Engineer View menu). */
 function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
-  const { pathname } = useLocation()
-  const page = useStore($workspaceIsPage)
-
-  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+  if (!useConversationToolsVisible(paneId)) {
     return null
   }
 
@@ -423,10 +429,7 @@ function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
  *  Engineer mode 48px chat bar trailing controls (Figma J1–J3 / M3): the chats toggle (always, open
  *  or folded), right side-panel toggle, and compact ⌄ View menu (bottom status bar stays intact). */
 export function PortalConversationHeader({ paneId }: { paneId: string }) {
-  const { pathname } = useLocation()
-  const page = useStore($workspaceIsPage)
-
-  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+  if (!useConversationToolsVisible(paneId)) {
     return null
   }
 
@@ -442,12 +445,10 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
 /** Leading left menu trigger for Engineer mode at compact (<640px) widths, replacing the trailing
  *  sidebar button so mobile chat headers follow [Menu] · [Title/tabs] · [Tools] (HADESK-367). */
 function PortalCompactNavToggle({ paneId }: { paneId: string }) {
-  const { pathname } = useLocation()
   const { t } = useI18n()
   const { left } = useSidebarEdges()
-  const page = useStore($workspaceIsPage)
 
-  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+  if (!useConversationToolsVisible(paneId)) {
     return null
   }
 

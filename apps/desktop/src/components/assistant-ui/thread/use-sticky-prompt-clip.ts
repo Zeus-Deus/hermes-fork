@@ -149,17 +149,20 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
     const viewport = scrollRef.current
     const content = contentRef.current
     const previous = controller.current
+    // Empty drafts and the gap between two owners have no turns to clip.
+    // Drop the outgoing styles without forcing layout of the new shell.
+    const groups = active && content ? content.querySelectorAll<HTMLElement>(GROUP) : null
 
-    if (!active || previous?.viewport !== viewport || previous?.content !== content) {
+    if (!groups?.length || previous?.viewport !== viewport || previous?.content !== content) {
       previous?.dispose()
       controller.current = null
     }
 
-    if (active && viewport && content) {
+    if (groups?.length && viewport && content) {
       controller.current ??= observeStickyPromptClip(viewport, content, edgeRef?.current ?? null)
       // Reconcile before paint without tearing down surviving clips when a
       // stream appends a message or the history window changes its rows.
-      controller.current.reconcile()
+      controller.current.reconcile(groups)
     }
   }, [contentRef, edgeRef, scrollRef, active, rows])
 
@@ -270,10 +273,10 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   })
 
-  const measure = () => {
+  const measure = (viewportRect: DOMRect) => {
     stale = false
     pending = null
-    writeClipPlan(readClipPlan(viewport.getBoundingClientRect()))
+    writeClipPlan(readClipPlan(viewportRect))
   }
 
   const schedule = () => {
@@ -302,8 +305,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     { root: viewport }
   )
 
-  const reconcile = () => {
-    const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
+  const reconcile = (rows: NodeListOf<HTMLElement>) => {
+    const groups = new Set(rows)
     const viewportRect = viewport.getBoundingClientRect()
 
     for (const group of observed) {
@@ -334,7 +337,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
       }
     }
 
-    measure()
+    measure(viewportRect)
   }
 
   sizes.observe(viewport)

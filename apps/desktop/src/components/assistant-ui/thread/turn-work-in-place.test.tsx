@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { $toolDisclosureStates, setToolViewMode } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
@@ -126,6 +127,7 @@ const ALL_TURNS: Step[][] = [
 const TURNS = ALL_TURNS.filter(steps => steps.includes('call') && !/thought,thought/.test(steps.join()))
 
 beforeEach(() => {
+  $shellChoice.set(false) // Classic's turn-level disclosure
   $activeSessionId.set('sess-in-place')
   $toolDisclosureStates.set({})
   setToolViewMode('product')
@@ -133,6 +135,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   $activeSessionId.set(null)
 })
 

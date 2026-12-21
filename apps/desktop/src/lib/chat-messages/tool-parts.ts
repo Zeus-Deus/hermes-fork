@@ -571,7 +571,9 @@ export function toolEventOwnerMessageId(
 }
 
 // Background cards render as system messages but start a turn just like a user prompt.
-export const isTurnPrompt = (message: ChatMessage) => message.role === 'user' || Boolean(message.asyncResultKind)
+// A saved task list is written inside a turn, at a context compression, and starts none.
+export const isTurnPrompt = (message: ChatMessage) =>
+  message.role === 'user' || (Boolean(message.asyncResultKind) && message.asyncResultKind !== 'checkpoint')
 
 const isQueuedPromptRow = (message: ChatMessage) => message.role === 'user' && message.id.startsWith('user-queued-')
 

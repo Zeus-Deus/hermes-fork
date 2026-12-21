@@ -90,6 +90,7 @@ import {
   type ToolView
 } from './fallback-model'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { EarlierToolSteps, ToolHistoryContext } from './tool-history-window'
 import {
   ToolOutputPreviewBar,
   type ToolOutputPreviewCopy,
@@ -1530,6 +1531,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const rows = Children.toArray(children)
   const messageId = useAuiState(state => state.message.id)
   const fold = useContext(TurnWorkFoldContext)
+  const history = useContext(ToolHistoryContext)
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows
   // display.tool_progress. Children still mount so clarify, diffs, and failed
@@ -1542,16 +1544,24 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
     <ToolEmbedContext.Provider value={false}>
       {items.map(item => {
         const [start, end] = item.kind === 'card' ? [item.index, item.index] : [item.start, item.end]
+        const earlier = recordView ? null : history
 
         // A finished run of work is one line where it began; only what the user
         // asked for or decided on (an image, a consent card) stays out of it.
         const drawn = rows
           .slice(start, end + 1)
-          .filter((_, index) => partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index))
+          .filter(
+            (_, index) =>
+              !earlier?.hidden.has(startIndex + start + index) &&
+              (partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index))
+          )
 
         return (
           <Fragment key={`${item.kind}:${start}`}>
             {workLineAt(fold, messageId, startIndex + start, startIndex + end)}
+            {earlier && earlier.first >= startIndex + start && earlier.first <= startIndex + end && (
+              <EarlierToolSteps history={earlier} />
+            )}
             {item.kind === 'card' || !drawn.length ? (
               drawn
             ) : (

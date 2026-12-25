@@ -24,4 +24,13 @@ describe('firstPaintStart', () => {
 
     expect(firstPaintStart([text, ...run], 900)).toBe(0)
   })
+
+  it('counts nothing for the steps a closed activity line has folded, so the line itself is drawn', () => {
+    const steps = Array.from({ length: 100 }, () => [{ type: 'reasoning' }, call('terminal')]).flat()
+    const parts = [text, ...steps, text]
+    const folded = (index: number) => index > 0 && index < parts.length - 1
+
+    expect(firstPaintStart(parts, 900)).toBeGreaterThan(1)
+    expect(firstPaintStart(parts, 900, folded)).toBe(0)
+  })
 })

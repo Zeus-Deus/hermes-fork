@@ -2753,7 +2753,9 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Thinking headers carry a faint resting caret. A run of them is the one place
    the affordance isn't otherwise discoverable — every other disclosure sits in
    a row you're already reaching for. The scaffold fade multiplies this, so the
-   painted value lands well under the number here. */
+   painted value lands well under the number here. The redesigned shell's work
+   line stands alone between replies, so it needs the same hint. */
+[data-activity-line],
 [data-slot='aui_thinking-disclosure'] {
   --disclosure-caret-rest: 0.4;
 }

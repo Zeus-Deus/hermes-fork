@@ -24,14 +24,25 @@ interface Part {
  * Index of the first part a first paint draws; the parts before it should lie above a window
  * `height` px tall. An estimate that leans towards drawing more: a run of calls can fold into one
  * line, so it counts as one. `useFirstPaintTail` checks the result against the real layout.
+ *
+ * A part the activity line has `folded` draws nothing, so it fills nothing either: counted, a closed
+ * line's own steps would push the line itself out of the first paint.
  */
-export function firstPaintStart(parts: readonly Part[], height: number): number {
+export function firstPaintStart(
+  parts: readonly Part[],
+  height: number,
+  folded?: (index: number) => boolean
+): number {
   let filled = 0
   let inRun = false
 
   for (let index = parts.length - 1; index >= 0; index -= 1) {
     if (filled >= height) {
       return index + 1
+    }
+
+    if (folded?.(index)) {
+      continue
     }
 
     const { toolName = '', type } = parts[index]!

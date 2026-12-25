@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { type ActivitySpan, spanHides } from '@/components/assistant-ui/thread/activity-runs'
 import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -16,6 +17,8 @@ import { connectorTitle } from '@/lib/connector-tools'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import { cn } from '@/lib/utils'
+import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $subagentsBySession } from '@/store/subagents'
 
 /**
@@ -561,6 +564,8 @@ interface FoldState extends FoldParts {
   shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>
   /** Per message id and part index: the line of a run that begins between that message's parts. */
   lines?: Readonly<Record<string, Readonly<Record<number, ReactNode>>>>
+  /** The redesigned shell's closed lines, per message id (`activity-runs.ts`). It decides alone when present. */
+  activity?: Readonly<Record<string, readonly ActivitySpan[]>>
   /** Tool-call ids whose rows a summary draws itself; their own cards stay hidden. */
   summaryOwned: ReadonlySet<string>
 }
@@ -584,6 +589,10 @@ export function workFolded(fold: FoldParts, messageId: string, index: number): b
 
 /** Whether the part (or part group) starting at `index` is folded away right now. */
 export function partFolded(fold: FoldState | null, messageId: string, index: number): boolean {
+  if (fold?.activity) {
+    return fold.activity[messageId]?.some(span => spanHides(span, index)) === true
+  }
+
   return (
     fold?.folded === true &&
     workFolded(fold, messageId, index) &&
@@ -599,6 +608,37 @@ export function workLineAt(fold: FoldState | null, messageId: string, from: numb
   return at === undefined ? null : lines![Number(at)]
 }
 
+function bubbleFolded(
+  fold: FoldState,
+  {
+    content,
+    id,
+    metadata,
+    status
+  }: {
+    content: readonly WorkPart[]
+    id: string
+    metadata?: { custom?: Record<string, unknown> }
+    status?: { type: string }
+  }
+): boolean {
+  return (
+    fold.activity?.[id] !== undefined &&
+    status?.type !== 'incomplete' &&
+    !metadata?.custom?.resolvedError &&
+    // "Response stopped" has no row of its own to stay in view.
+    !metadata?.custom?.interrupted &&
+    content.every(
+      (part, index) =>
+        partFolded(fold, id, index) ||
+        (part.type === 'tool-call'
+          ? isSilentTool(part.toolName ?? '') && !part.isError
+          : !isProse(part) && !isReadableThought(part))
+    ) &&
+    cronUndoJobs(content as Parameters<typeof cronUndoJobs>[0]).length === 0
+  )
+}
+
 /**
  * Marks a bubble that holds nothing but folded work, so it leaves no gap,
  * timestamp or notice behind (styles.css hides a root carrying the mark). A card
@@ -607,7 +647,17 @@ export function workLineAt(fold: FoldState | null, messageId: string, from: numb
  */
 export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
   const fold = use(TurnWorkFoldContext)
+  const view = useSessionView()
+  const paused = useReplyAwaitingContinuation(useStore(view.$storedId), useStore(view.$runtimeId))
+
   const hidden = useAuiState(s => {
+    if (fold?.activity) {
+      // The newest reply of a paused chat reads "Continuing…".
+      const continuing = paused && s.thread.messages.findLast(m => m.role === 'assistant')?.id === s.message.id
+
+      return !continuing && bubbleFolded(fold, s.message)
+    }
+
     if (cutoffFor(fold, s.message.id) !== ALL_PARTS || fold?.shown?.[s.message.id]) {
       return false
     }
@@ -718,6 +768,31 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
         {actionDuration !== undefined && (
           <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>
         )}
+        {userDevice && <UserDeviceMark />}
+      </ScaffoldRow>
+    </div>
+  )
+})
+
+/** The redesigned shell's line: what the stretch did, and how long it took once it is over. */
+export const ActivitySummary = memo(function ActivitySummary({
+  durationS,
+  onToggle,
+  open,
+  summary,
+  userDevice
+}: {
+  durationS?: number
+  onToggle: () => void
+  open: boolean
+  summary: string
+  userDevice: boolean
+}): ReactNode {
+  return (
+    <div className="min-w-0" data-activity-line="" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
+      <ScaffoldRow onToggle={onToggle} open={open}>
+        <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')}>{summary}</span>
+        {durationS !== undefined && <span className={SCAFFOLD_META_CLASS}> · {formatWorkDuration(durationS)}</span>}
         {userDevice && <UserDeviceMark />}
       </ScaffoldRow>
     </div>

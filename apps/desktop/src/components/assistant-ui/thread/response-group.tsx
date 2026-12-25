@@ -20,6 +20,9 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
+import { ToolRecordViewContext } from '../tool/fallback'
+
+import { type ActivityRun, activityRuns, type ActivitySpan } from './activity-runs'
 import { contentHasVisibleText, messageContentText } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
@@ -27,6 +30,7 @@ import { TaskHistory } from './task-history'
 import { threadMessageIndex } from './thread-message-index'
 import { RunKeys } from './transcript-rows'
 import {
+  ActivitySummary,
   finiteSeconds,
   type TurnWorkAction,
   type TurnWorkFold,
@@ -96,7 +100,7 @@ export const ResponseMessageIds = createContext<readonly string[]>([])
 interface ResponseMessagesProps {
   components: ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
   /** Whether Classic may fold the finished work. False for replies at the end of a page that starts
-   *  after their prompt: nothing has closed them yet. */
+   *  after their prompt: nothing has closed them yet. The redesigned shell's lines never wait for that. */
   foldWork?: boolean
   /** The turn's messages, by id. Ids, not positions: older history loading in front of a turn
    *  moves every position after it, and a row addressed by position was rebuilt on each load. */
@@ -504,36 +508,167 @@ interface TurnWorkSectionProps {
 }
 
 function TurnWorkSection(props: TurnWorkSectionProps) {
-  // Portal groups adjacent operations in ToolGroupSlot. Folding the entire
-  // turn again would also hide intervening replies, decisions and edits.
-  if (usePortalShell()) {
-    const { children, checkpoints, ids } = props
-    const grouped = checkpoints && checkpoints.length > 1 ? new Set(checkpoints) : null
+  return usePortalShell() ? <ActivitySection {...props} /> : <ClassicTurnWorkSection {...props} />
+}
 
-    return (
+/** The chat an opened line belongs to. */
+function useChatScope(): string {
+  const view = useSessionView()
+  const transcriptStoredId = useStore(view.$transcriptStoredId)
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+
+  // The selection names the stored chat before its runtime attaches; the transcript's own id after.
+  return transcriptStoredId || storedId || runtimeId || ''
+}
+
+const NO_RUNS: readonly ActivityRun[] = []
+
+/** The lines of a response, as one value that changes only when a line would: never per streamed token. */
+function useActivityRuns(ids: readonly string[], checkpoints?: readonly string[]): readonly ActivityRun[] {
+  const project = useMemo(() => {
+    // Saved task lists draw one row, at the last of them; the earlier ones are not there to end a stretch.
+    const drawn = ids.filter(id => !checkpoints?.includes(id) || id === checkpoints.at(-1))
+    let last: undefined | { rows: readonly unknown[]; signature: string; tail?: string }
+
+    return ({ isRunning, messages }: { isRunning: boolean; messages: readonly (GroupMessage & { id: string })[] }) => {
+      const rows = drawn.map(id => messageById(messages, id) ?? null)
+      const newest = isRunning ? messages.at(-1)?.id : undefined
+      const tail = newest !== undefined && drawn.includes(newest) ? newest : undefined
+
+      // Every response on screen is asked on every token; only the one being written has changed.
+      if (!last || last.tail !== tail || rows.some((row, index) => row !== last!.rows[index])) {
+        const runs = activityRuns(rows, tail)
+        last = { rows, signature: runs.length ? JSON.stringify(runs) : '', tail }
+      }
+
+      return last.signature
+    }
+  }, [checkpoints, ids])
+
+  const signature = useTranscriptSelector(project)
+
+  return useMemo(() => (signature ? (JSON.parse(signature) as ActivityRun[]) : NO_RUNS), [signature])
+}
+
+const BoundActivitySummary = memo(function BoundActivitySummary({
+  disclosureIds,
+  open,
+  run
+}: {
+  /** One per folded call: the line is open while any of them is. */
+  disclosureIds: readonly string[]
+  open: boolean
+  run: ActivityRun
+}) {
+  const onToggle = useCallback(() => {
+    if (!open) {
+      setToolDisclosureOpen(disclosureIds[0]!, true)
+
+      return
+    }
+
+    // An open row holds its line open, so closing the line lets go of the rows too.
+    for (const id of [...disclosureIds, ...run.entries]) {
+      if ($toolDisclosureStates.get()[id]) {
+        setToolDisclosureOpen(id, false)
+      }
+    }
+  }, [disclosureIds, open, run])
+
+  return (
+    <ActivitySummary
+      durationS={run.durationS}
+      onToggle={onToggle}
+      open={open}
+      summary={run.summary}
+      userDevice={run.userDevice}
+    />
+  )
+})
+
+/** The redesigned shell's response: each stretch of work is one line that counts up (`activity-runs.ts`). */
+function ActivitySection({ checkpoints, children, ids }: TurnWorkSectionProps) {
+  const showToolActivity = useStore($showToolActivity)
+  const found = useActivityRuns(ids, checkpoints)
+  // A record outside a chat counts its own calls in one card (`ToolRun`).
+  const recordView = use(ToolRecordViewContext)
+  const runs = showToolActivity && !recordView ? found : NO_RUNS
+  // Some providers number their calls from zero in every chat, so a call id alone is not enough.
+  const scope = useChatScope()
+  const disclosureIds = useMemo(() => runs.map(run => run.keys.map(key => `turn-work:${scope}:${key}`)), [runs, scope])
+  const $open = useMemo(
+    () =>
+      computed($toolDisclosureStates, states =>
+        runs
+          .map((run, index) => ([...disclosureIds[index]!, ...run.entries].some(id => states[id]) ? '1' : '0'))
+          .join('')
+      ),
+    [disclosureIds, runs]
+  )
+  const open = useStore($open)
+
+  const { above, context } = useMemo(() => {
+    const above = new Map<string, ReactNode>()
+    const lines: Record<string, Record<number, ReactNode>> = {}
+    const activity: Record<string, ActivitySpan[]> = {}
+
+    runs.forEach((run, index) => {
+      const opened = open[index] === '1'
+      const line = (
+        // By place, not by call: a provider can reuse its call ids in every message.
+        <BoundActivitySummary
+          disclosureIds={disclosureIds[index]!}
+          key={`line:${index}`}
+          open={opened}
+          run={run}
+        />
+      )
+
+      if (run.inside) {
+        ;(lines[run.id] ??= {})[run.at] = line
+      } else {
+        above.set(run.id, line)
+      }
+
+      for (const [id, span] of opened ? [] : Object.entries(run.spans)) {
+        ;(activity[id] ??= []).push(span)
+      }
+    })
+
+    return {
+      above,
+      context: runs.length
+        ? // Not `folded`: rows outside a line still page (`ToolHistoryWindow`), whichever lines are closed.
+          { activity, cutoffs: {}, folded: false, lateAfter: {}, lines, summaryOwned: NO_OWNED }
+        : null
+    }
+  }, [disclosureIds, open, runs])
+
+  const grouped = checkpoints && checkpoints.length > 1 ? new Set(checkpoints) : null
+
+  return (
+    <TurnWorkFoldContext.Provider value={context}>
       <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
-        {grouped
-          ? ids.map((id, index) => {
-              if (!grouped.has(id)) {
-                return children[index]
-              }
-              if (id !== checkpoints?.at(-1)) {
-                return null
-              }
+        {ids.flatMap((id, index): ReactNode[] => {
+          if (!grouped?.has(id)) {
+            return [above.get(id), children[index]]
+          }
 
-              return (
+          return id === checkpoints?.at(-1)
+            ? [
                 <TaskHistory count={grouped.size} key={id}>
                   {children.filter((_, i) => grouped.has(ids[i]!))}
                 </TaskHistory>
-              )
-            })
-          : children}
+              ]
+            : []
+        })}
       </div>
-    )
-  }
-
-  return <ClassicTurnWorkSection {...props} />
+    </TurnWorkFoldContext.Provider>
+  )
 }
+
+const NO_OWNED: ReadonlySet<string> = new Set()
 
 /** Classic: a response's container, and the lines its turns' finished work folds into (`turn-work-fold.tsx`). */
 function ClassicTurnWorkSection({ children, foldWork, ids, promptId, rows }: TurnWorkSectionProps) {
@@ -547,12 +682,7 @@ function ClassicTurnWorkSection({ children, foldWork, ids, promptId, rows }: Tur
   // key is the response's lasting identity in the chat's stored session, plus
   // the line's place in it (`WorkLine`).
   const rowKeys = use(TranscriptRowKeysContext)
-  const view = useSessionView()
-  const transcriptStoredId = useStore(view.$transcriptStoredId)
-  const storedId = useStore(view.$storedId)
-  const runtimeId = useStore(view.$runtimeId)
-  // The selection names the stored chat before its runtime attaches; the transcript's own id after.
-  const scope = transcriptStoredId || storedId || runtimeId || ''
+  const scope = useChatScope()
   const responseId = `turn-work:${scope}:${responseKeys.key(
     scope,
     ids.map(id => rowKeys.keyFor(id)),

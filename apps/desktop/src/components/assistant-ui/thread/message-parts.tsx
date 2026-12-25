@@ -485,7 +485,21 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
   // A run of work that opens with this thought draws its "Worked for" line here.
   const line = workLineAt(fold, messageId, startIndex, endIndex)
 
-  if (!hasContent || !showReasoning || partFolded(fold, messageId, startIndex)) {
+  // Adjacent thoughts share this row: it folds only when none of them is the current step.
+  const folded = useAuiState(s =>
+    fold?.activity
+      ? s.message.parts
+          .slice(Math.max(0, startIndex), endIndex + 1)
+          .every(
+            (p, offset) =>
+              p.type !== 'reasoning' ||
+              partFolded(fold, messageId, Math.max(0, startIndex) + offset) ||
+              !hasReadableReasoning(p.text ?? '')
+          )
+      : partFolded(fold, messageId, startIndex)
+  )
+
+  if (!hasContent || !showReasoning || folded) {
     return line
   }
 

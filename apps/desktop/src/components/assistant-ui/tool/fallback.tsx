@@ -1161,7 +1161,6 @@ function ToolRunHeader({
   userDevice: boolean
 }) {
   const portal = usePortalShell()
-  const recordView = useContext(ToolRecordViewContext)
 
   if (portal) {
     return (
@@ -1192,7 +1191,7 @@ function ToolRunHeader({
             <DrawerSummary instant={instant} text={summary} />
           </FadeText>
           {userDevice && <UserDeviceMark />}
-          {recordView && <span className="tool-summary-count">{count} steps</span>}
+          <span className="tool-summary-count">{count} steps</span>
           <span className="tool-summary-duration">
             <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
           </span>
@@ -1377,9 +1376,9 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
   const representedByApproval = !recordView && approval && currentTurn && approvalActivity
-  const portal = usePortalShell()
-  // A pair of rows costs about as much space as a disclosure. Keep it inline.
-  const summarized = recordView || (portal && count >= 3 && !live)
+  // A chat's work log is one row per call, and its response folds them (`response-group.tsx`).
+  // Only a record outside a chat still sums a run into one line.
+  const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()
@@ -1445,7 +1444,6 @@ function ToolRunFrame({
 }>) {
   const instant = useDrawerMotionInstant()
   const toggleRef = useRef<HTMLButtonElement>(null)
-  const recordView = useContext(ToolRecordViewContext)
 
   return (
     <motion.div
@@ -1478,40 +1476,11 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <ToolSteps paged={summarized && !recordView}>{children}</ToolSteps>
+        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+          {children}
+        </div>
       </ToolDrawerBody>
     </motion.div>
-  )
-}
-
-// Keep opening a long run cheap. Grow from a fixed first row, not a moving
-// tail: a new completion must not evict the result the reader is inspecting.
-function ToolSteps({ children, paged }: PropsWithChildren<{ paged: boolean }>) {
-  const { t } = useI18n()
-  const rows = Children.toArray(children)
-  const [start, setStart] = useState(() => (paged ? Math.max(0, rows.length - 12) : 0))
-  const first = paged ? Math.min(start, Math.max(0, rows.length - 12)) : 0
-
-  return (
-    <div
-      className={cn(
-        'grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)',
-        paged && 'max-h-[42vh] overflow-y-auto'
-      )}
-      data-tool-steps=""
-    >
-      {first > 0 && (
-        <button
-          className="mx-3 my-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-(--portal-text-secondary) hover:text-(--portal-text-primary)"
-          onClick={() => setStart(Math.max(0, first - 24))}
-          type="button"
-        >
-          <Codicon name="chevron-up" size="0.875rem" />
-          {t.sidebar.loadCount(Math.min(first, 24))}
-        </button>
-      )}
-      {rows.slice(first)}
-    </div>
   )
 }
 
@@ -1533,9 +1502,9 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 }) => {
   const showToolActivity = useStore($showToolActivity)
   const recordView = useContext(ToolRecordViewContext)
-  const groupActivity = usePortalShell() && showToolActivity && !recordView
+  const splitSteps = usePortalShell() && showToolActivity && !recordView
 
-  const toolNameKey = useToolGroupNames(startIndex, endIndex, groupActivity)
+  const toolNameKey = useToolGroupNames(startIndex, endIndex, splitSteps)
   const partKeys = useMemo(() => toolNameKey.split('\u0000').map(toolGroupPart), [toolNameKey])
 
   const items = useMemo(() => {
@@ -1551,7 +1520,14 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 
   const leftForBackfill = useAuiState(
     state =>
-      tailOnly && !selectMessageRunning(state) && endIndex < firstPaintStart(state.message.parts, window.innerHeight)
+      tailOnly &&
+      !selectMessageRunning(state) &&
+      endIndex <
+        firstPaintStart(
+          state.message.parts,
+          window.innerHeight,
+          fold?.activity && (index => partFolded(fold, state.message.id, index))
+        )
   )
 
   if (leftForBackfill) {
@@ -1573,12 +1549,13 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 
         // A finished run of work is one line where it began; only what the user
         // asked for or decided on (an image, a consent card) stays out of it.
+        // An activity line has left those out already, so what it holds it draws alone.
         const drawn = rows
           .slice(start, end + 1)
           .filter(
             (_, index) =>
               !earlier?.hidden.has(startIndex + start + index) &&
-              (partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index))
+              ((!fold?.activity && partKeys[start + index]?.keep) || !partFolded(fold, messageId, startIndex + start + index))
           )
 
         return (

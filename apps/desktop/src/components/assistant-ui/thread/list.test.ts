@@ -11,7 +11,6 @@ import {
   LIVE_TAIL_PARTS,
   liveTailStart,
   type MessageGroup,
-  nextTranscriptBackfillBudget,
   shouldRePinOnTranscriptReload,
   subscribeToThreadForeground,
   transcriptPaneBudget
@@ -19,6 +18,7 @@ import {
 import { shouldAnchorBeforePrepend } from './prepend-anchor'
 import { hasTranscriptTextSelection, resolveThreadScrollTarget } from './use-reader-hold'
 import { RUN_START_SNAP_THRESHOLD_PX, shouldSnapOnRunStart } from './use-thread-run-start-snap'
+import { nextTranscriptBackfillBudget } from './use-transcript-backfill'
 
 afterEach(() => {
   vi.restoreAllMocks()

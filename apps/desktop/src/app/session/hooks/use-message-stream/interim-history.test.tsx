@@ -23,6 +23,7 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
   $shellChoice.set(false) // Classic's turn-level disclosure
   stubThreadEnvironment()
   stubThreadViewportSize()
+  $shellChoice.set(false) // Classic's turn-level disclosure
   const stream = renderMessageStream(SID)
   const emit = (type: GatewayEvent['type'], payload: GatewayEvent['payload']) =>
     act(() => stream.handleEvent({ type, payload, session_id: SID }))

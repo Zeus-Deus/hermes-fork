@@ -4,6 +4,7 @@ import { onThreadPageScrollRequest, threadScrollEndTolerance } from '@/store/thr
 
 import {
   BOTTOM_EDGE_PX,
+  EARLIER_LEAD_VIEWPORTS,
   resolveShowEarlierAction,
   shouldAutoShowEarlier,
   shouldAutoShowNewer,
@@ -330,7 +331,7 @@ export function useTranscriptEdgePaging({
       }
     })
 
-    const tryShowEarlier = (wheelDeltaY?: number): boolean => {
+    const tryShowEarlier = (wheelDeltaY?: number, leadPx?: number): boolean => {
       if (el.hasAttribute('data-timeline-jumping')) {
         return false
       }
@@ -345,6 +346,7 @@ export function useTranscriptEdgePaging({
         shouldAutoShowEarlier({
           action: resolveShowEarlierAction(hiddenCount, olderAvailable),
           isAtBottom: atLiveBottom,
+          leadPx,
           loadSettled: loadSettledRef.current,
           restorePending: restoreFromBottomRef.current != null,
           scrollTop: el.scrollTop,
@@ -423,7 +425,7 @@ export function useTranscriptEdgePaging({
       previousScrollTop = nextScrollTop
 
       if (movedUp) {
-        tryShowEarlier()
+        tryShowEarlier(undefined, Math.max(TOP_EDGE_PX, el.clientHeight * EARLIER_LEAD_VIEWPORTS))
       } else if (movedDown) {
         tryShowNewer()
       }

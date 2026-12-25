@@ -82,6 +82,8 @@ run_runtime.wait_gateway_runtime = serve_until_stop
 # The dashboard mounts in the background after READY and imports for as long as that takes under
 # load; it is not part of a stop, so it stays unmounted here.
 run_api.warm_gateway_dashboard = lambda runner: None
+# The held-back boot warm-up is not part of a stop either: keep it held, so it cannot start mid-recording.
+run_bootstrap.SDK_WARMUP_DELAY_SECS = 600.0
 get_hermes_home().chmod(0o700)
 try:
     verdict = asyncio.run(asyncio.wait_for(run_bootstrap.start_gateway(GatewayConfig()), 120))

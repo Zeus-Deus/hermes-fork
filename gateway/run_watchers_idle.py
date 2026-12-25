@@ -52,7 +52,10 @@ def any_buffered_input(runner: Any, *, admitted: frozenset | set = frozenset()) 
     """:func:`has_buffered_input` for every chat at once: a process stop now would drop that input. The
     base adapter's buffers are read here; an adapter with buffers of its own (Telegram's albums, photo
     bursts and held updates) answers ``holds_unadmitted_input()`` for them. Session-keyed input of an
-    ``admitted`` key (its turn already runs) is the caller's to judge by that turn, so it is skipped."""
+    ``admitted`` key (its turn already runs) is the caller's to judge by that turn, so it is skipped.
+    A message parked until the boot warm-up ends counts too: it lives in memory only."""
+    if runner.__dict__.get("_startup_restore_queue"):
+        return True
     held = ("_pending_text_batches", "_pending_text_batch_tasks", "_text_debounce")
     for adapter in _adapters(runner):
         own = getattr(adapter, "holds_unadmitted_input", None)

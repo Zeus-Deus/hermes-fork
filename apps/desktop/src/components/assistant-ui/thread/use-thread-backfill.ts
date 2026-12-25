@@ -1,6 +1,9 @@
-import { type Dispatch, type RefObject, type SetStateAction, startTransition, useEffect } from 'react'
+import { type Dispatch, type RefObject, type SetStateAction, startTransition, useEffect, useRef } from 'react'
+
+import type { ThreadScrollState } from '@/store/thread-scroll'
 
 import { isScrollbarThumbDragging, onScrollbarThumbDragEnd } from './use-thread-resize-pin'
+import { NEAR_BACKFILL_BUDGET, nearBackfillCovers, whenReaderRests } from './use-transcript-backfill'
 
 /** Estimate an unrendered settled turn's intrinsic height from its visual height
  *  weight (`turnHeightWeight`: folded work counts as one row, image/file
@@ -110,6 +113,10 @@ interface ThreadBackfillOptions {
   anchorBeforePrepend: () => void
   hasGroups: boolean
   hiddenCount: number
+  /** Whether the first paint left rows of a long reply out (`useFirstPaintTail`). */
+  leftRows?: () => boolean
+  /** Where the load lands. Without it the page fills in at once. */
+  loadTargetRef?: RefObject<ThreadScrollState>
   nextBudget: (renderBudget: number, paneBudget: number) => number
   paneBudget: number
   renderBudget: number
@@ -120,11 +127,18 @@ interface ThreadBackfillOptions {
 
 /** Backfill from the remount commit to the full budget after that commit painted
  *  in bounded transition steps, pausing while the scrollbar thumb is held so
- *  `scrollHeight` and `scrollTop` stay steady under the pointer. */
+ *  `scrollHeight` and `scrollTop` stay steady under the pointer.
+ *
+ *  A chat that lands at its bottom fills a few screens at once and the rest only
+ *  when the reader pauses: on a prose-heavy chat that rest was half the work of
+ *  opening it, spent on rows nobody scrolled to. Scrolling up pages meanwhile. A
+ *  remembered reading position needs its rows now, so it never waits. */
 export function useThreadBackfill({
   anchorBeforePrepend,
   hasGroups,
   hiddenCount,
+  leftRows,
+  loadTargetRef,
   nextBudget,
   paneBudget,
   renderBudget,
@@ -132,6 +146,10 @@ export function useThreadBackfill({
   setRenderBudget,
   settleActiveRef
 }: ThreadBackfillOptions): void {
+  // One pause releases every remaining step, not one step per pause.
+  const restedRef = useRef(false)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- restedRef records the reader's pause, not an atom mirror
   useEffect(() => {
     if (!hasGroups || renderBudget >= paneBudget) {
       return
@@ -140,6 +158,17 @@ export function useThreadBackfill({
     let rafId = 0
     let waits = 0
     let stopThumbDrag: (() => void) | null = null
+    let cancelRest: (() => void) | undefined
+
+    const fill = (budget: number) => {
+      // Prepending shifts the visible rows; restore their anchor in the same
+      // commit. With nothing hidden, an unconsumed anchor would pin a later append.
+      if (hiddenCount > 0 || leftRows?.()) {
+        anchorBeforePrepend()
+      }
+
+      startTransition(() => setRenderBudget(current => nextBudget(current, budget)))
+    }
 
     const step = () => {
       const scroller = scrollRef.current
@@ -162,25 +191,35 @@ export function useThreadBackfill({
         return
       }
 
-      // Prepending shifts the visible rows; restore their anchor in the same
-      // commit. With nothing hidden, an unconsumed anchor would pin a later append.
-      if (hiddenCount > 0) {
-        anchorBeforePrepend()
-      }
+      const landsAtBottom = loadTargetRef?.current.kind === 'bottom'
 
-      startTransition(() => setRenderBudget(budget => nextBudget(budget, paneBudget)))
+      if (landsAtBottom && renderBudget < NEAR_BACKFILL_BUDGET) {
+        restedRef.current = false
+        fill(Math.min(NEAR_BACKFILL_BUDGET, paneBudget))
+      } else if (landsAtBottom && !restedRef.current && hiddenCount > 0 && nearBackfillCovers(scroller)) {
+        // Through `step` again: the pause can end with the scrollbar thumb still held.
+        cancelRest = whenReaderRests(() => {
+          restedRef.current = true
+          step()
+        })
+      } else {
+        fill(paneBudget)
+      }
     }
 
     rafId = requestAnimationFrame(step)
 
     return () => {
       stopThumbDrag?.()
+      cancelRest?.()
       cancelAnimationFrame(rafId)
     }
   }, [
     anchorBeforePrepend,
     hasGroups,
     hiddenCount,
+    leftRows,
+    loadTargetRef,
     nextBudget,
     paneBudget,
     renderBudget,

@@ -671,6 +671,28 @@ export function useThreadResizePin({
       !isTimelineJumping(el) &&
       !stickState.animation
 
+    // The bottom can move again before Chrome delivers our queued pin:
+    // a token wraps, a prepend lands, or the Tasks tray takes viewport
+    // height. Keep the old metrics for ResizeObserver in all three cases.
+    // An upward gesture breaks the lock synchronously; allow for rounding.
+    const bottomMovedPastPin = (top: number, next: ThreadScrollRestoreResizeMetrics) => {
+      const previousBottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, previousResizeMetrics)
+
+      return (
+        !hold.active &&
+        !activePress &&
+        !pendingInput() &&
+        !isTimelineJumping(el) &&
+        stickState.isAtBottom &&
+        liveScrollStateRef.current.kind === 'bottom' &&
+        next.clientHeight > 0 &&
+        next.clientHeight <= previousResizeMetrics.clientHeight &&
+        next.clearanceHeight === previousResizeMetrics.clearanceHeight &&
+        top >= previousBottom - threadScrollEndTolerance() &&
+        threadScrollTargetTop(THREAD_SCROLL_BOTTOM, next) > previousBottom
+      )
+    }
+
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
@@ -682,28 +704,12 @@ export function useThreadResizePin({
         return
       }
 
-      // The bottom can move again before Chrome delivers our queued pin:
-      // a token wraps, a prepend lands, or the Tasks tray takes viewport
-      // height. Keep the old metrics for ResizeObserver in all three cases.
-      // An upward gesture breaks the lock synchronously; allow for rounding.
-      const previousBottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, previousResizeMetrics)
-      if (
-        !hold.active &&
-        !activePress &&
-        !pendingInput() &&
-        !isTimelineJumping(el) &&
-        stickState.isAtBottom &&
-        liveScrollStateRef.current.kind === 'bottom' &&
-        nextResizeMetrics.clientHeight > 0 &&
-        nextResizeMetrics.clientHeight <= previousResizeMetrics.clientHeight &&
-        nextResizeMetrics.clearanceHeight === previousResizeMetrics.clearanceHeight &&
-        top >= previousBottom - threadScrollEndTolerance() &&
-        threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics) > previousBottom
-      ) {
+      if (bottomMovedPastPin(top, nextResizeMetrics)) {
         lastTop = top
 
         return
       }
+
       if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
         trackReader(nextResizeMetrics, top)
       }

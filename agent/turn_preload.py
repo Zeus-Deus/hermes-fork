@@ -8,9 +8,11 @@ with ``ImportError`` on a newly added symbol (the turn-loop twin of
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import importlib
 import logging
+from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -116,3 +118,10 @@ def finish_boot_warmup() -> None:
         t("display.thinking_verbs")  # every turn's first model call reads it; parsing the catalog takes ~30 ms
     except Exception:  # health: allow BLE001 -- best effort: the first turn parses it
         logger.debug("Text catalog warm-up failed", exc_info=True)
+
+
+async def finish_boot_warmup_after(delay_secs: float, run_probe: Callable[[Callable[[], None]], Awaitable[object]]) -> None:
+    """Hand :func:`finish_boot_warmup` to *run_probe*, *delay_secs* from now."""
+    if delay_secs > 0:
+        await asyncio.sleep(delay_secs)
+    await run_probe(finish_boot_warmup)

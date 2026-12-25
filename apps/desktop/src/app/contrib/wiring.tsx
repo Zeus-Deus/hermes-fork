@@ -29,7 +29,6 @@ import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
-import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
@@ -79,7 +78,6 @@ import {
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
-import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -149,8 +147,7 @@ import { retryManualRouteResume, useRouteResume } from '../session/hooks/use-rou
 import { useSavedChatPreview } from '../session/hooks/use-saved-chat-preview'
 import { useSessionActions } from '../session/hooks/use-session-actions'
 import type { BranchTarget } from '../session/hooks/use-session-actions/options'
-import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
-import { ambientResumeConnectionId } from '../session/hooks/use-session-actions/resume-owner'
+import { seedTranscriptRead } from '../session/hooks/use-session-actions/seed-transcript-read'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
@@ -416,24 +413,10 @@ function openStoredSessionFromWiring(
   // before deciding the owner and whether a speculative read is safe.
   const listedRow = session ?? ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
   const ownerRoute = sessionOwnerRouteFromRow(listedRow)
-  const hasExplicitOwner = Boolean(ownerRoute)
-  const alreadyWarm = runtimeIdByStoredSessionId.has(sessionId)
-  const alreadyOpen = $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
 
-  // Dispatch the newest-page read at click time, before React commits the
-  // route transition (HADESK-427), but only for a row whose owner is proven
-  // and whose transcript is not already in hand. A speculative untagged read
-  // could poison another backend's tail.
-  if (sessionId && hasExplicitOwner && !alreadyWarm && !alreadyOpen && sessionOwnerOpenable(sessionId, ownerRoute)) {
-    void Promise.resolve()
-      .then(() =>
-        getLatestSessionMessages(
-          sessionId,
-          transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
-          { handoff: 'seed' }
-        )
-      )
-      .catch(() => undefined)
+  // Dispatch the newest-page read before React commits the route transition (HADESK-427).
+  if (!runtimeIdByStoredSessionId.has(sessionId)) {
+    seedTranscriptRead(sessionId, listedRow)
   }
 
   if (ownerRoute) {

@@ -45,6 +45,7 @@ import { PendingReplyIndicator, TurnActivityIndicator } from '@/components/assis
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { tailReply } from '@/components/assistant-ui/thread/turn-activity'
+import { repliesText } from '@/components/assistant-ui/thread/turn-fold'
 import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
@@ -95,7 +96,7 @@ import {
   VolumeXIcon,
   XIcon
 } from '@/lib/icons'
-import { extractPreviewTargets } from '@/lib/preview-targets'
+import { drawnPreviewTargets } from '@/lib/preview-targets'
 import { markAssistantIdSpoken } from '@/lib/spoken-reply'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
@@ -305,30 +306,28 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   const turnDurationS = useAuiState(s => s.message.metadata?.custom?.durationS as number | undefined)
 
   // Response-scope text accessors (#118864). The DEFAULT copy/read-aloud reads
-  // only THIS message's text: joining the whole response group mixed sealed
+  // only THIS message's text (AssistantFooter): joining the whole response group mixed sealed
   // interim narration and mid-turn commentary into the final reply's clipboard
   // and speech. The whole-turn semantic survives as an explicit second scope
   // (Copy full response / Shift-click Read aloud) — the live-view counterpart
   // of the rehydrated single bubble for the background-continuation grouping
   // 3bdd4cc5fd delivered.
-  const getMessageText = useCallback(() => messageContentText(messageRuntime.getState().content), [messageRuntime])
+  const getFullResponseText = useCallback(
+    () =>
+      responseIds.length
+        ? responseIds
+            .map(id => repliesText(threadRuntime.getMessageById(id).getState().content))
+            .filter(Boolean)
+            .join('\n\n')
+        : repliesText(messageRuntime.getState().content),
+    [messageRuntime, responseIds, threadRuntime]
+  )
 
   // Watch windows spectate; an empty/tool-only reply has no quotable line. Such
   // a message is not a reply target and offers no Reply action.
   const readOnly = isWatchWindow()
   const canReply =
     !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
-
-  const getFullResponseText = useCallback(
-    () =>
-      responseIds.length
-        ? responseIds
-            .map(id => messageContentText(threadRuntime.getMessageById(id).getState().content))
-            .filter(Boolean)
-            .join('\n\n')
-        : messageContentText(messageRuntime.getState().content),
-    [messageRuntime, responseIds, threadRuntime]
-  )
 
   const fullResponseAvailable = responseIds.length > 1
 
@@ -401,7 +400,6 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
                 durationS={turnDurationS}
                 fullResponseAvailable={fullResponseAvailable}
                 getFullResponseText={getFullResponseText}
-                getMessageText={getMessageText}
                 messageId={messageId}
                 onBranchInNewChat={branchable ? onBranchInNewChat : undefined}
               />
@@ -545,13 +543,7 @@ const AssistantPreviewEmbeds: FC = () => {
       : messageContentText(s.message.content.filter((_, index) => !noteFolded(fold, s.message.id, index)))
   )
 
-  const previewTargets = useMemo(() => {
-    if (!completedText || !/(https?:\/\/|file:\/\/)/i.test(completedText)) {
-      return []
-    }
-
-    return pickPrimaryPreviewTarget(extractPreviewTargets(completedText))
-  }, [completedText])
+  const previewTargets = useMemo(() => pickPrimaryPreviewTarget(drawnPreviewTargets(completedText)), [completedText])
 
   if (previewTargets.length === 0) {
     return null
@@ -1768,7 +1760,27 @@ const ReadAloudButton: FC<{ action: ReadAloudActionState }> = ({ action }) => {
   )
 }
 
-const AssistantFooter: FC<MessageActionProps & { durationS?: number }> = ({ durationS, ...props }) => {
+const AssistantFooter: FC<Omit<MessageActionProps, 'getMessageText'> & { durationS?: number }> = ({
+  durationS,
+  ...props
+}) => {
+  const fold = use(TurnWorkFoldContext)
+  const messageRuntime = useMessageRuntime()
+
+  // A turn read from storage is one message, so its fold hides part of this one: Copy, Read aloud and Reply
+  // take what is in view, and the full response has the rest.
+  const getMessageText = useCallback(() => {
+    const { content, id } = messageRuntime.getState()
+
+    return repliesText(content, index => noteFolded(fold, id, index))
+  }, [fold, messageRuntime])
+
+  const holdsBack = useAuiState(s =>
+    s.message.content.some(
+      (part, index) => part.type === 'text' && noteFolded(fold, s.message.id, index) && part.text.trim() !== ''
+    )
+  )
+
   const footerRef = useRef<HTMLDivElement>(null)
   useResponseHover(footerRef)
 
@@ -1792,7 +1804,12 @@ const AssistantFooter: FC<MessageActionProps & { durationS?: number }> = ({ dura
           <Codicon name="chevron-right" size="0.875rem" />
         </BranchPickerPrimitive.Next>
       </BranchPickerPrimitive.Root>
-      <AssistantActionBar durationS={durationS} {...props} />
+      <AssistantActionBar
+        durationS={durationS}
+        {...props}
+        fullResponseAvailable={props.fullResponseAvailable || holdsBack}
+        getMessageText={getMessageText}
+      />
     </div>
   )
 }

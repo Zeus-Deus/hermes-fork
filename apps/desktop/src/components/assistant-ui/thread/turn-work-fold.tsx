@@ -152,7 +152,7 @@ export interface TurnWorkFold {
 }
 
 /** A note longer than this can be the turn's real answer; progress notes run a sentence or three. */
-const FULL_ANSWER_LENGTH = 600
+export const FULL_ANSWER_LENGTH = 600
 
 /** The end of work so far once its next piece is known: unknown while that piece's own end is. */
 const latest = (before: number | undefined, end: number | undefined) =>
@@ -485,10 +485,10 @@ const isReadableThought = (part: WorkPart) =>
   part.type === 'reasoning' && typeof part.text === 'string' && hasReadableReasoning(part.text)
 
 /** A `MEDIA:` file (rendered as a `#media:` link) or an inline image: something handed to the reader. */
-const DELIVERS_MEDIA_RE = /\]\(\s*#media:|!\[[^\]\n]*\]\(/
+export const DELIVERS_MEDIA_RE = /\]\(\s*#media:|!\[[^\]\n]*\]\(/
 
 /** The characters a reader sees: no inline reasoning, link targets or layout whitespace. */
-const readLength = (text: string) =>
+export const readLength = (text: string) =>
   stripReasoningBlocks(text)
     .replace(/\]\([^)\n]*\)/g, ']')
     .replace(/\s+/g, ' ')
@@ -694,6 +694,10 @@ export function partFolded(fold: FoldState | null, messageId: string, index: num
 
 /** Whether the text at `index` is an in-between note folded away right now. */
 export function noteFolded(fold: FoldState | null, messageId: string, index: number): boolean {
+  if (fold?.activity) {
+    return partFolded(fold, messageId, index)
+  }
+
   return (
     fold?.folded === true && fold.notes?.[messageId]?.includes(index) === true && !partShown(fold, messageId, index)
   )
@@ -732,7 +736,7 @@ function bubbleFolded(
         partFolded(fold, id, index) ||
         (part.type === 'tool-call'
           ? isSilentTool(part.toolName ?? '') && !part.isError
-          : !isProse(part) && !isReadableThought(part))
+          : (part.type === 'text' || part.type === 'reasoning') && !isProse(part) && !isReadableThought(part))
     ) &&
     cronUndoJobs(content as Parameters<typeof cronUndoJobs>[0]).length === 0
   )

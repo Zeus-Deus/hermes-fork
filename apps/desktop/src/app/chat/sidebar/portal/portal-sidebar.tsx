@@ -69,6 +69,7 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import type { SessionListCap } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
+import { useSessionLinks } from '../use-session-links'
 import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
@@ -695,6 +696,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
+  const projectLinks = useSessionLinks({
+    agents,
+    ambiguousIds: shared.ambiguousIds,
+    expanded,
+    projects: agentChats.resolvedProjectsByAgent,
+    searching
+  })
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
@@ -769,8 +777,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
             pinnedKeys={shared.pinnedIds}
+            projectLinks={projectLinks}
             query={query}
-            renderSessions={(sessions, agent) => {
+            renderSessions={(sessions, agent, sessionLinks) => {
               const owner = agentOwner(agent)
               const key = agentSidebarKey(owner)
               const extraChats = extraChatsByAgent[key] ?? 0
@@ -882,6 +891,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   )}
                   <FocusedSessionList
                     {...shared}
+                    // Only linked chats name their agent here. The labeler changes with every
+                    // list update, so passing it always would re-render each unchanged row.
+                    agentLabel={sessionLinks ? pinnedAgentLabel : undefined}
                     cap={{
                       extra: extraChats,
                       limit: baseLimit,
@@ -925,6 +937,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                         ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
                         : undefined
                     }
+                    sessionLinks={sessionLinks}
                     sessions={looseSessions}
                   />
                 </div>

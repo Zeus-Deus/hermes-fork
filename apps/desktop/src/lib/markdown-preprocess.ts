@@ -217,7 +217,7 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 // CommonMark angle-bracket destinations (`[notes](<~/My Notes/todo.md>`) are
 // matched separately so paths with spaces route to the preview pipeline too
 // (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
-const FILE_LINK_RE =
+export const FILE_LINK_RE =
   /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
 // Local filesystem prefixes recognized on Markdown image destinations
@@ -570,7 +570,7 @@ function scrubBacktickNoise(text: string): string {
 // `Hermes` does not fuse into `noHermes`. The seam check reads the two chars at
 // the match edges rather than slicing the accumulated text, which would copy
 // O(n) per closed block on every flush.
-function stripReasoningBlocks(text: string): string {
+export function stripReasoningBlocks(text: string): string {
   const closed = text.replace(REASONING_BLOCK_RE, (match: string, _tag: string, offset: number, whole: string) => {
     const prev = whole[offset - 1]
     const next = whole[offset + match.length]

@@ -34,15 +34,25 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
       return
     }
 
+    // A linked chat can be shown under a different agent. Follow the actual selected
+    // row in this list, not its owner's heading, including while the layout settles.
+    const reveal = () => {
+      const nested = scroller.querySelector<HTMLElement>(
+        '[data-linked-role="child"] > .portal-session-row[aria-current="page"]'
+      )
+
+      revealInScroller(nested ?? el, scroller)
+    }
+
     if (typeof ResizeObserver === 'undefined') {
-      revealInScroller(el, scroller)
+      reveal()
 
       return
     }
 
     // The initial observation is delivered after layout, before paint. This
     // also avoids measuring a list hidden behind another sidebar.
-    const follow = new ResizeObserver(() => revealInScroller(el, scroller))
+    const follow = new ResizeObserver(reveal)
     const stop = () => follow.disconnect()
     const timer = setTimeout(stop, SETTLE_MS)
     follow.observe(scroller)

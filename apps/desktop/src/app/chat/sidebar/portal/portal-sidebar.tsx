@@ -63,6 +63,7 @@ import { SimplifiedNewSession } from '../simplified-new-session'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { useAgentSidebar } from '../use-agent-sidebar'
+import { useSessionLinks } from '../use-session-links'
 import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentKey, sessionAgentLabeler, type SimplifiedAgent } from '../use-simplified-agents'
 
@@ -700,6 +701,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
+  const projectLinks = useSessionLinks({
+    agents,
+    ambiguousIds: shared.ambiguousIds,
+    expanded,
+    projects: agentChats.resolvedProjectsByAgent,
+    searching
+  })
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
@@ -775,8 +783,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
             pinnedKeys={shared.pinnedIds}
+            projectLinks={projectLinks}
             query={query}
-            renderSessions={(sessions, agent) => {
+            renderSessions={(sessions, agent, sessionLinks) => {
               const owner = agentOwner(agent)
               const key = agentSidebarKey(owner)
 
@@ -809,6 +818,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   projectSessions={projectSessionsByAgent.get(key) ?? NO_PROJECT_PAGES}
                   removedIds={removedSessionIds}
                   resolvedMap={resolvedProjectsByAgent.get(key)}
+                  sessionLinks={sessionLinks}
                   sessions={sessions}
                   showArchived={showArchived}
                   statusFilter={statusFilter}

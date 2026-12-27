@@ -23,6 +23,7 @@ import { FocusedSessionList } from '../focused-session-list'
 import { sessionRowKey } from '../simplified-session-identity'
 import type { SessionListCap } from '../simplified-session-list'
 import type { useAgentSidebar } from '../use-agent-sidebar'
+import type { SessionLinks } from '../use-session-links'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
@@ -134,6 +135,8 @@ interface AgentSessionsProps
   projectSessions: Readonly<Record<string, PortalProjectBackendSessions>>
   removedIds: ReadonlySet<string>
   resolvedMap?: ReadonlyMap<string, string | null>
+  /** Links that touch this agent's chats; absent without any. */
+  sessionLinks?: SessionLinks
   sessions: SessionInfo[]
 }
 
@@ -164,6 +167,7 @@ export const AgentSessions = memo(function AgentSessions({
   projectSessions,
   removedIds,
   resolvedMap,
+  sessionLinks,
   sessions,
   showArchived,
   statusFilter,
@@ -306,6 +310,7 @@ export const AgentSessions = memo(function AgentSessions({
             ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
             : undefined
         }
+        sessionLinks={sessionLinks}
         sessions={looseSessions}
       />
     </div>

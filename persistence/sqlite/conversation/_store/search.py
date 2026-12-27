@@ -91,6 +91,8 @@ _LIKE_COALESCED_COLUMN_SQL = (
 
 _FTS_RANK_ORDER_BY = "ORDER BY rank"
 _FTS_ORDER_BY = {"newest": "ORDER BY m.timestamp DESC, rank", "oldest": "ORDER BY m.timestamp ASC, rank"}
+# The rows that hold what was said (``conversation_text``).
+_CHAT_ROLES = ("user", "assistant")
 
 
 _CONTEXT_WINDOW_SQL = """WITH target AS (
@@ -735,6 +737,7 @@ def search_messages(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    conversation_text: bool = False,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -748,7 +751,8 @@ def search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
                 after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                compacted_in_session=compacted_in_session, sender_scope=sender_scope)
+                compacted_in_session=compacted_in_session, sender_scope=sender_scope,
+                conversation_text=conversation_text)
         return rows
     finally:
         # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
@@ -763,12 +767,13 @@ def search_messages(
 
 
 def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],
-                           filters: Mapping[str, Any], result_fields: Optional[tuple[str, ...]]) -> list[dict[str, Any]]:
+                           filters: Mapping[str, Any], result_fields: Optional[tuple[str, ...]],
+                           conversation_text: bool = False) -> list[dict[str, Any]]:
     """Search canonical rows while FTS is detached or incomplete. Latin retries use this path on the
-    triggering and later requests: exact terms, then any term on a miss. A triggering
+    triggering and later requests: exact terms, then any term on a miss (never for *conversation_text*). A triggering
     CJK trigram failure uses the separate any-term fallback in _search_cjk."""
     matches = _search_messages_like_fallback(holder, query, limit=limit, offset=offset, sort=sort, **filters)
-    relaxed = None if matches or _contains_cjk(query) else _or_relaxed_query(query)
+    relaxed = None if matches or conversation_text or _contains_cjk(query) else _or_relaxed_query(query)
     if relaxed is not None:
         matches = _search_messages_like_fallback(holder, relaxed, limit=limit, offset=offset, sort=sort, **filters)
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
@@ -798,6 +803,7 @@ def _search_messages_impl(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    conversation_text: bool = False,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -806,15 +812,21 @@ def _search_messages_impl(
     by default; compaction-archived rows ARE included; ``include_inactive`` = every row.
     ``after_ts``/``before_ts`` bound ``sessions.started_at`` on every route (FTS5, CJK,
     trigram, LIKE fallback); so does ``session_ids`` (search
-    inside those sessions only)."""
+    inside those sessions only). ``conversation_text``: user and assistant text only, without the
+    zero-result retries."""
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
         return []
+    if conversation_text:
+        role_filter = [role for role in role_filter or _CHAT_ROLES if role in _CHAT_ROLES]
+        if not role_filter:
+            return []
     if compacted_in_session is not None and not isinstance(compacted_in_session, str):
         return _search_left_live_pages(
             holder, query, compacted_in_session, limit=limit, offset=offset, sort=sort, fields=fields,
             include_inactive=include_inactive, source_filter=source_filter, exclude_sources=exclude_sources,
-            role_filter=role_filter, after_ts=after_ts, before_ts=before_ts, session_ids=session_ids, sender_scope=sender_scope)
+            role_filter=role_filter, after_ts=after_ts, before_ts=before_ts, session_ids=session_ids, sender_scope=sender_scope,
+            conversation_text=conversation_text)
     # Only an inactive row can have left a session's live transcript. In-session search asks once per lineage
     # segment, and each full-text query below visits every match in the store before the session filter applies.
     if compacted_in_session is not None and holder._read_one(
@@ -841,7 +853,7 @@ def _search_messages_impl(
         return _finalize_search_matches(holder, matches, result_fields=result_fields)
     _refresh_fts_stale_state(holder)
     if holder._fts_stale:
-        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
+        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields, conversation_text)
     if not holder._fts_enabled:
         return []
 
@@ -861,12 +873,12 @@ def _search_messages_impl(
         "sender_scope": sender_scope,
     }
     try:
-        matches = _search_indexed(holder, query, route)
+        matches = (_search_conversation if conversation_text else _search_indexed)(holder, query, route)
     except _FtsBackfillPending:
         # Apply filters, ordering and pagination once across indexed and unindexed rows.
-        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
+        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields, conversation_text)
     if not matches and holder._fts_stale:
-        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
+        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields, conversation_text)
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
 
 
@@ -891,13 +903,16 @@ def _left_live_attempts(holder: StoreHolder, query: str, filters: Mapping[str, A
 
 
 def _search_left_live_pages(holder: StoreHolder, query: str, owners: list[str], *, limit: int, offset: int,
-                            sort: Optional[str], fields: Optional[Collection[str]], **filters) -> list[dict[str, Any]]:
+                            sort: Optional[str], fields: Optional[Collection[str]], conversation_text: bool = False,
+                            **filters) -> list[dict[str, Any]]:
     """``compacted_in_session`` for several sessions: each one's own page, joined in the given order. A MATCH visits
     every hit in the store before the session filter, so one ranked pass serves all the sessions instead of one each."""
     owners = [sid for sid in owners if holder._read_one(
         "SELECT 1 FROM messages WHERE session_id = ? AND active = 0 LIMIT 1", (sid,)) is not None]
     sanitized = _sanitize_fts5_query(query)
-    attempts = _left_live_attempts(holder, sanitized, filters) if sanitized and len(owners) > 1 and limit >= 0 else None
+    # The grouped pass brings the zero-result retries and matches every column; what was said has neither.
+    grouped = sanitized and len(owners) > 1 and limit >= 0 and not conversation_text
+    attempts = _left_live_attempts(holder, sanitized, filters) if grouped else None
     order_by = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, _FTS_RANK_ORDER_BY)
 
     def read(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
@@ -941,7 +956,24 @@ def _search_left_live_pages(holder: StoreHolder, query: str, owners: list[str], 
         return _finalize_search_matches(holder, [row for sid in owners for row in pages.get(sid, ())],
                                         result_fields=_search_message_fields(fields))
     return [row for sid in owners for row in _search_messages_impl(
-        holder, query, limit=limit, offset=offset, sort=sort, fields=fields, compacted_in_session=sid, **filters)]
+        holder, query, limit=limit, offset=offset, sort=sort, fields=fields, compacted_in_session=sid,
+        conversation_text=conversation_text, **filters)]
+
+
+def _search_conversation(holder: StoreHolder, query: str, route: _SearchRoute) -> list[dict[str, Any]]:
+    """What was said, exact terms only: a caller that wants more goes on to the full search, whose retries
+    would otherwise put loose matches ahead of exact ones in tool output."""
+    if _contains_cjk(query):
+        return _search_cjk(holder, query, False, route)
+    try:
+        # Held to the content column: a tool name or tool-call JSON is not something said.
+        return _fts_match_read(holder, "messages_fts", f"{{content}} : ({query})", **route)
+    except sqlite3.OperationalError:
+        return []  # FTS5 syntax error despite sanitization
+    except sqlite3.DatabaseError as exc:
+        if not _detach_fts_for_search(holder, exc):
+            raise
+        return []
 
 
 def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> list[dict[str, Any]]:

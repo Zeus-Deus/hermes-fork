@@ -750,6 +750,125 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
   })
 }
 
+describe('a history window that continues from its own rows', () => {
+  const ids = (from: number, count: number) => Array.from({ length: count }, (_, index) => from + index)
+
+  /** A chat of prompts 1..2000 behind a backend that reads on from any row. */
+  const serve = (gone?: () => boolean) =>
+    vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async request => {
+      const query = new URLSearchParams(request.path.split('?')[1])
+      const row = Number(query.get('row_id'))
+      const side = query.get('side')
+
+      if (side && gone?.()) {
+        throw new Error('404: {"detail":"Prompt not found"}')
+      }
+
+      const shown =
+        side === 'older'
+          ? ids(Math.max(1, row - 500), Math.min(500, row - 1))
+          : ids(side ? row + 1 : row, Math.min(side ? 500 : 120, 2000 - row + (side ? 0 : 1)))
+
+      return {
+        session_id: 'stored',
+        messages: shown.map(id => ({ id, role: 'user' as const, content: `prompt ${id}`, timestamp: id })),
+        pagination: {
+          first_row_id: shown[0] ?? null,
+          has_newer: (shown.at(-1) ?? row) < 2000,
+          has_older: (shown[0] ?? row) > 1,
+          last_row_id: shown.at(-1) ?? null,
+          limit: side ? 500 : 120,
+          offset: null,
+          order: 'oldest',
+          returned: shown.length,
+          row_id: row,
+          total: null
+        }
+      }
+    })
+
+  it('has both neighbours ready after a jump and grows either way without asking for a position', async () => {
+    const api = serve()
+    const mounted = mount('stored-edges')
+    await act(async () => void (await mounted.window.revealRow(1000, new AbortController().signal)))
+
+    const asked = () => api.mock.calls.map(([request]) => request.path)
+    expect(asked()).toHaveLength(3)
+    expect(asked().filter(path => path.includes('side=newer') || path.includes('side=older'))).toHaveLength(2)
+
+    const beforePrepend = vi.fn()
+    await act(async () => {
+      const both = [mounted.window.expandNewerWindow(), mounted.window.expandWindow(beforePrepend)]
+      expect(await Promise.all(both)).toEqual([true, true])
+    })
+    expect(beforePrepend).toHaveBeenCalledOnce()
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(ids(500, 1120))
+    expect(asked().every(path => path.includes('/messages/around?'))).toBe(true)
+    expect(asked().some(path => path.includes('counts=true'))).toBe(false)
+  })
+
+  it('keeps newer rows that may not land yet for the next request', async () => {
+    const api = serve()
+    const mounted = mount('stored-held')
+    await act(async () => void (await mounted.window.revealRow(1000, new AbortController().signal)))
+    const read = () => api.mock.calls.filter(([request]) => request.path.includes('row_id=1119&side=newer'))
+
+    await act(async () => expect(await mounted.window.expandNewerWindow(() => false)).toBe(false))
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(1119)
+
+    await act(async () => expect(await mounted.window.expandNewerWindow(() => true)).toBe(true))
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(1619)
+    expect(read()).toHaveLength(1)
+  })
+
+  it('opens the previous prompt on its own page when the turn between is too long to read whole', async () => {
+    vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async request => {
+      const query = new URLSearchParams(request.path.split('?')[1])
+      const row = Number(query.get('row_id'))
+
+      if (request.path.includes('/timeline?')) {
+        return {
+          entries: [1000, 9000].map(row_id => ({ row_id, preview: `prompt ${row_id}` })),
+          pagination: { has_more: false, next_cursor: null }
+        }
+      }
+
+      const side = query.get('side')
+      const shown = side === 'older' ? ids(row - 500, 500) : ids(side ? row + 1 : row, side ? 500 : 120)
+
+      return {
+        session_id: 'stored',
+        messages: shown.map(id => ({
+          id,
+          role: id === 1000 || id === 9000 ? ('user' as const) : ('assistant' as const),
+          content: `row ${id}`,
+          timestamp: id
+        })),
+        pagination: { first_row_id: shown[0], has_newer: true, has_older: true, last_row_id: shown.at(-1), row_id: row }
+      }
+    })
+
+    const mounted = mount('stored-far')
+    await act(async () => void (await mounted.window.revealRow(9000, new AbortController().signal)))
+    const beforePrepend = vi.fn()
+    await act(async () => expect(await mounted.window.expandWindow(beforePrepend)).toBe(true))
+    expect(mounted.window.currentMessages?.[0].rowId).toBe(1000)
+    expect(mounted.window.currentMessages?.some(message => message.rowId === 9000)).toBe(false)
+    expect(beforePrepend).not.toHaveBeenCalled()
+  })
+
+  it('returns to the live chat when the row it continues from was taken back', async () => {
+    let gone = false
+    serve(() => gone)
+    const mounted = mount('stored-gone')
+    gone = true
+    await act(async () => void (await mounted.window.revealRow(1000, new AbortController().signal)))
+    expect(mounted.window.isHistorical).toBe(true)
+    await act(async () => expect(await mounted.window.expandNewerWindow()).toBe(false))
+    expect(mounted.window.isHistorical).toBe(false)
+  })
+})
+
 describe('opening a chat', () => {
   it('shows exactly the store transcript in the commit that opens, switches or clears a chat', () => {
     const $messages = atom<ChatMessage[]>([])

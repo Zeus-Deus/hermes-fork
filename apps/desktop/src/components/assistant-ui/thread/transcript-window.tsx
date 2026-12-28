@@ -98,8 +98,9 @@ export interface TranscriptWindowValue {
    * A remote page resolves false on failure; callers can retry without growing
    * an empty render window or holding the reader still during network I/O. */
   expandWindow: (beforePrepend?: () => void) => void | Promise<boolean>
-  /** Pull the next newer page for an open historical window. */
-  expandNewerWindow?: () => void | Promise<boolean>
+  /** Pull the next newer page for an open historical window. `beforeAppend` runs as its rows are about to land;
+   * false keeps them for the next request. */
+  expandNewerWindow?: (beforeAppend?: () => boolean) => void | Promise<boolean>
 }
 
 const DEFAULT_TRANSCRIPT_WINDOW: Required<TranscriptWindowValue> = {
@@ -202,6 +203,8 @@ export const BOTTOM_EDGE_PX = 48
 
 export interface ShouldAutoShowNewerInput {
   newerAvailable: boolean
+  /** Distance (px) from the bottom that already counts as the edge; defaults to `BOTTOM_EDGE_PX`. */
+  leadPx?: number
   loadSettled: boolean
   restorePending: boolean
   remaining: number
@@ -215,12 +218,13 @@ export interface ShouldAutoShowNewerInput {
  */
 export function shouldAutoShowNewer({
   newerAvailable,
+  leadPx = BOTTOM_EDGE_PX,
   loadSettled,
   restorePending,
   remaining,
   wheelDeltaY
 }: ShouldAutoShowNewerInput): boolean {
-  if (!newerAvailable || !loadSettled || restorePending || remaining > BOTTOM_EDGE_PX) {
+  if (!newerAvailable || !loadSettled || restorePending || remaining > leadPx) {
     return false
   }
 

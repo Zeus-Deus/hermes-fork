@@ -114,6 +114,89 @@ describe('useTranscriptEdgePaging', () => {
     }
   })
 
+  it.each([
+    ['until the window scrolls', 2, true, 2],
+    ['no further than its cap', Infinity, true, 3],
+    ['only once when the read fails', Infinity, false, 1]
+  ])('reads on after a jump whose rows fold into nothing new, %s', async (_case, pagesUntilTall, applied, reads) => {
+    const el = document.createElement('div')
+    const expandNewerWindow = vi.fn(async () => applied)
+    Object.defineProperty(el, 'clientHeight', { value: 500 })
+    Object.defineProperty(el, 'scrollHeight', {
+      get: () => (expandNewerWindow.mock.calls.length >= pagesUntilTall ? 1200 : 500)
+    })
+    const shared = {
+      cancelRestoreRef: { current: null },
+      expandNewerWindow,
+      hiddenCount: 0,
+      isAtBottom: false,
+      isHistorical: true,
+      loadSettledRef: { current: true },
+      newerAvailable: true,
+      olderAvailable: true,
+      onNewerRequested: vi.fn(),
+      paneVisible: true,
+      requestToLatest: vi.fn(),
+      restoreFromBottomRef: { current: null },
+      scrollRef: { current: el },
+      sessionKey: 'folded',
+      showEarlier: vi.fn(),
+      stopScroll: vi.fn()
+    }
+    const { result, unmount } = renderHook(() => useTranscriptEdgePaging(shared))
+
+    // One act per frame: React holds a landed page's update back until the act around it ends.
+    for (let frame = 0; frame < 30; frame += 1) {
+      await act(async () => {
+        await new Promise(resolve => window.setTimeout(resolve, 20))
+      })
+    }
+
+    expect(expandNewerWindow).toHaveBeenCalledTimes(reads)
+    expect(result.current.loading).toBe(false)
+    unmount()
+  })
+
+  it('lets newer rows land only while no earlier rows are being held in place', async () => {
+    const el = document.createElement('div')
+    Object.defineProperties(el, { clientHeight: { value: 500 }, scrollHeight: { value: 5000 } })
+    const restoreFromBottomRef = { current: null as number | null }
+    const landed: boolean[] = []
+
+    const expandNewerWindow = vi.fn(async (beforeAppend?: () => boolean) => {
+      landed.push(beforeAppend!())
+      restoreFromBottomRef.current = 1200
+      landed.push(beforeAppend!())
+
+      return false
+    })
+
+    const { result, unmount } = renderHook(() =>
+      useTranscriptEdgePaging({
+        cancelRestoreRef: { current: null },
+        expandNewerWindow,
+        hiddenCount: 0,
+        isAtBottom: false,
+        isHistorical: true,
+        loadSettledRef: { current: true },
+        newerAvailable: true,
+        olderAvailable: true,
+        onNewerRequested: vi.fn(),
+        paneVisible: true,
+        requestToLatest: vi.fn(),
+        restoreFromBottomRef,
+        scrollRef: { current: el },
+        sessionKey: 'held',
+        showEarlier: vi.fn(),
+        stopScroll: vi.fn()
+      })
+    )
+
+    await act(async () => result.current.onClick())
+    expect(landed).toEqual([true, false])
+    unmount()
+  })
+
   it('pages newer when the first scroll after an effect re-run reaches the historical bottom', () => {
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
 

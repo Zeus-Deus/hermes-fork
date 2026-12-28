@@ -41,6 +41,15 @@ function nestedScrollerTakes(event: WheelEvent, viewport: HTMLElement): boolean 
   return false
 }
 
+/**
+ * How close to its end a history window reads on: a full screen away, so the rows are there when the reader
+ * arrives. Upward it shares the live transcript's lead (`EARLIER_LEAD_VIEWPORTS`): its rows mount in the same steps.
+ */
+const newerLeadPx = (el: HTMLElement) => Math.max(BOTTOM_EDGE_PX, el.clientHeight)
+
+/** Newer reads in a row without a new gesture. A turn can hold thousands of folded rows. */
+const MAX_UNSEEN_PAGES = 3
+
 interface TranscriptEdgePagingOptions {
   scrollRef: RefObject<HTMLElement | null>
   sessionKey?: string | null
@@ -55,7 +64,7 @@ interface TranscriptEdgePagingOptions {
   cancelRestoreRef: MutableRefObject<(() => void) | null>
   stopScroll: () => void
   showEarlier: () => void
-  expandNewerWindow: () => void | Promise<boolean>
+  expandNewerWindow: (beforeAppend?: () => boolean) => void | Promise<boolean>
   requestToLatest: () => void
   /** Called before a newer page is requested: pin the rows the reader has mounted. */
   onNewerRequested: () => void
@@ -149,6 +158,12 @@ export function useTranscriptEdgePaging({
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
   const pendingEdgeRef = useRef<{ pending: boolean }>({ pending: false })
+  const unseenPagesRef = useRef(0)
+  // Content height when the reader last asked for newer rows; null when no request is waiting to show something.
+  const askedAtHeightRef = useRef<number | null>(null)
+  const [newerLanded, setNewerLanded] = useState(0)
+  // Stays true between the pages of one run, so the button does not flicker.
+  const [readingNewer, setReadingNewer] = useState(false)
   const atLiveBottom = isAtBottom && !isHistorical
 
   useEffect(
@@ -165,7 +180,9 @@ export function useTranscriptEdgePaging({
     }
 
     const request = {}
+    let landed = false
     newerRequestRef.current = request
+    setReadingNewer(true)
     // Break any stick-to-bottom lock acquired at the bottom of the truncated
     // historical page so appending newer rows leaves scrollTop in place.
     stopScroll()
@@ -175,27 +192,108 @@ export function useTranscriptEdgePaging({
     onNewerRequested()
 
     try {
-      const applied = await expandNewerWindow()
+      // Older rows mount in steps, held in place by an anchor measured from the bottom. Rows landing below
+      // meanwhile would throw the reader down by their height, so they stay ready for the next request.
+      const applied = await expandNewerWindow(() => restoreFromBottomRef.current == null)
 
       if (newerRequestRef.current === request && applied !== false) {
         stopScroll()
+        landed = true
+        setNewerLanded(count => count + 1)
       }
     } catch {
       // The explicit Show newer button remains the retry path.
     } finally {
       if (newerRequestRef.current === request) {
         newerRequestRef.current = null
+
+        // A landed page leaves it to fillShortWindow, which knows whether another one follows.
+        if (!landed) {
+          setReadingNewer(false)
+        }
       }
     }
-  }, [expandNewerWindow, isHistorical, newerAvailable, onNewerRequested, paneVisible, stopScroll])
+  }, [
+    expandNewerWindow,
+    isHistorical,
+    newerAvailable,
+    onNewerRequested,
+    paneVisible,
+    restoreFromBottomRef,
+    stopScroll
+  ])
 
   const showNewer = useCallback(() => {
     if (!isHistorical || !newerAvailable) {
       return
     }
 
+    unseenPagesRef.current = 0
+    askedAtHeightRef.current = scrollRef.current?.scrollHeight ?? null
     void growNewerWindow()
-  }, [growNewerWindow, isHistorical, newerAvailable])
+  }, [growNewerWindow, isHistorical, newerAvailable, scrollRef])
+
+  // A page of tool calls folds into a line that is already on screen, so a jump or a scroll down can end with
+  // nothing new to see and nothing to scroll. Keep reading until the window scrolls and the request showed something.
+  const fillShortWindow = useCallback(() => {
+    const el = scrollRef.current
+
+    if (newerRequestRef.current) {
+      return
+    }
+
+    setReadingNewer(false)
+
+    if (
+      !el ||
+      !loadSettledRef.current ||
+      restoreFromBottomRef.current != null ||
+      unseenPagesRef.current >= MAX_UNSEEN_PAGES ||
+      el.hasAttribute('data-timeline-jumping') ||
+      isScrollbarThumbDragging(el)
+    ) {
+      return
+    }
+
+    const height = el.scrollHeight
+    const askedAt = askedAtHeightRef.current
+    const leadPx = newerLeadPx(el)
+    const tooShort = height - el.clientHeight <= leadPx
+    const showedNothing = askedAt !== null && height - askedAt <= BOTTOM_EDGE_PX
+
+    if ((tooShort || showedNothing) && height - el.scrollTop - el.clientHeight <= leadPx) {
+      unseenPagesRef.current += 1
+      void growNewerWindow()
+    }
+  }, [growNewerWindow, loadSettledRef, restoreFromBottomRef, scrollRef])
+
+  const forgetNewerRequest = useCallback(() => {
+    unseenPagesRef.current = 0
+    askedAtHeightRef.current = null
+  }, [])
+
+  useEffect(() => {
+    const el = scrollRef.current
+
+    if (!el || !paneVisible || !isHistorical || !newerAvailable) {
+      return
+    }
+
+    let frame = window.requestAnimationFrame(fillShortWindow)
+
+    const jumps = new MutationObserver(() => {
+      forgetNewerRequest()
+      window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(fillShortWindow)
+    })
+
+    jumps.observe(el, { attributes: true, attributeFilter: ['data-timeline-jumping'] })
+
+    return () => {
+      jumps.disconnect()
+      window.cancelAnimationFrame(frame)
+    }
+  }, [fillShortWindow, forgetNewerRequest, isHistorical, newerAvailable, newerLanded, paneVisible, scrollRef])
 
   const tryReturnAtHistoricalEof = useCallback(
     (remaining: number) => {
@@ -387,6 +485,7 @@ export function useTranscriptEdgePaging({
       if (
         shouldAutoShowNewer({
           newerAvailable,
+          leadPx: newerLeadPx(el),
           loadSettled: loadSettledRef.current,
           restorePending: restoreFromBottomRef.current != null,
           remaining,
@@ -513,5 +612,6 @@ export function useTranscriptEdgePaging({
     tryReturnAtHistoricalEof
   ])
 
-  return { showNewer }
+  /** Props of the Show newer button. */
+  return { loading: readingNewer, onClick: showNewer }
 }

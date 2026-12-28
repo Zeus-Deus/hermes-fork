@@ -56,13 +56,13 @@ Maintaining the build (patch queue, tests, releases): [MAINTAINING.md](MAINTAINI
 
 ---
 
-> **Everything below is the official Hermes Agent README of v1.1.1, unchanged.**
-> Source: https://github.com/NousResearch/hermes-agent/blob/v1.1.1/README.md
+> **Everything below is the official Hermes Agent README of v1.1.2, unchanged.**
+> Source: https://github.com/NousResearch/hermes-agent/blob/v1.1.2/README.md
 
 ---
 
 <p align="center">
-  <a href="https://hermesagent.com/"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.1/assets/banner.png" alt="Hermes Agent" width="100%"></a>
+  <a href="https://hermesagent.com/"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.2/assets/banner.png" alt="Hermes Agent" width="100%"></a>
 </p>
 
 <h1 align="center">Hermes Agent ☤</h1>
@@ -75,15 +75,15 @@ Maintaining the build (patch queue, tests, releases): [MAINTAINING.md](MAINTAINI
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
   <a href="https://hermesagent.com/docs/">Docs</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
-  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.1/LICENSE">MIT</a>
+  <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.2/LICENSE">MIT</a>
 </p>
 
 <p align="center" dir="ltr">
-  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.1/assets/app-store-badge.svg" height="40" alt="Download Hermes Agent for iPhone on the App Store"></a>&nbsp;
-  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.1/assets/google-play-badge.png" width="134" height="40" alt="Get Hermes Agent for Android on Google Play"></a>
+  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.2/assets/app-store-badge.svg" height="40" alt="Download Hermes Agent for iPhone on the App Store"></a>&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.2/assets/google-play-badge.png" width="134" height="40" alt="Get Hermes Agent for Android on Google Play"></a>
 </p>
 
-<p align="center" dir="ltr"><strong>English</strong> · <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.1/README.es.md">Español</a> · <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.1/README.zh-CN.md">简体中文</a> · <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.1/README.ur-pk.md">اردو</a></p>
+<p align="center" dir="ltr"><strong>English</strong> · <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.2/README.es.md">Español</a> · <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.2/README.zh-CN.md">简体中文</a> · <a href="https://github.com/NousResearch/hermes-agent/blob/v1.1.2/README.ur-pk.md">اردو</a></p>
 
 Hermes remembers your preferences, searches past conversations, and turns complex tasks into reusable skills. Run it on your laptop or a server and pick up the conversation from your phone.
 
@@ -109,17 +109,17 @@ Use any model you want — [Nous Portal](https://portal.nousresearch.com), OpenR
 <table dir="ltr">
 <tr>
   <td width="33%" align="center" valign="top">
-    <a href="https://hermesagent.com/desktop#downloads"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.1/assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <a href="https://hermesagent.com/desktop#downloads"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.2/assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
     <p dir="auto">Use the app on macOS, Windows, or Linux.</p>
     <a href="https://hermesagent.com/desktop#downloads"><strong>Download Desktop →</strong></a>
   </td>
   <td width="33%" align="center" valign="top">
-    <a href="#hermes-cli"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.1/assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <a href="#hermes-cli"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.2/assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
     <p dir="auto">Work in a terminal, run scripts, or connect over SSH.</p>
     <a href="#hermes-cli"><strong>Install the CLI →</strong></a>
   </td>
   <td width="33%" align="center" valign="top">
-    <a href="https://hermesagent.com/mobile#download"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.1/assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <a href="https://hermesagent.com/mobile#download"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/v1.1.2/assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
     <p dir="auto">Continue a conversation on iPhone or Android.</p>
     <a href="https://hermesagent.com/mobile#download"><strong>Get the app →</strong></a>
   </td>
@@ -314,9 +314,9 @@ What gets imported from OpenClaw:
 
 We welcome contributions! See the [Contributing Guide](https://hermesagent.com/docs/developer-guide/contributing) for development setup, code style, and PR process.
 
-Start with the [PM developer workflow](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/apps/docs/content/en/reference/package-management.md#developer-workflow)
+Start with the [PM developer workflow](https://github.com/NousResearch/hermes-agent/blob/v1.1.2/apps/docs/content/en/reference/package-management.md#developer-workflow)
 for activation, daily use, dependency changes, and leaving the environment.
-[Development Setup](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/CONTRIBUTING.md#development-setup) covers the separate test environment and verification commands.
+[Development Setup](https://github.com/NousResearch/hermes-agent/blob/v1.1.2/CONTRIBUTING.md#development-setup) covers the separate test environment and verification commands.
 
 ---
 
@@ -332,7 +332,7 @@ for activation, daily use, dependency changes, and leaving the environment.
 
 ## License
 
-MIT — see [LICENSE](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/LICENSE).
+MIT — see [LICENSE](https://github.com/NousResearch/hermes-agent/blob/v1.1.2/LICENSE).
 
 **Forks & third-party credentials:** Open-source forks and redistributions of Hermes Agent need their own Google Cloud OAuth client and must not reuse Nous Research's Client ID. A fork's own client will not get Connect with Gemini access unless Google approves it.
 

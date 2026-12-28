@@ -273,6 +273,28 @@ def test_read_page_beside_continues_from_any_displayed_row(backend, scope_a):
     assert repo.read_page_beside(OTHER, ids[0], side="newer") is None
 
 
+def test_read_page_beside_follows_a_message_compaction_stored_again(backend, scope_a):
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+
+    def carry(count: int, at: int) -> tuple[MessageId, ...]:
+        live = [m.as_openai_message() for m in repo.read_conversation(S, ConversationRequest(include_row_ids=True))]
+        repo.compact(S, [msg("[CONTEXT COMPACTION] summary", at, compressed_summary=True), *map(NewMessage.from_live, live[-count:])],
+                     carried_tail_count=count)
+        return repo.active_message_ids(S)[-count:]
+
+    held = carry(3, 11)
+    last, = carry(1, 12)
+    # CONTRACT: the row a reader holds stands for the one copy that shows its message now.
+    for row_id, copy in ((held[2], last), (ids[5], last)):
+        for side in ("older", "newer"):
+            page = repo.read_page_beside(S, row_id, side=side)
+            assert page.row_id == row_id and page.messages == repo.read_page_beside(S, copy, side=side).messages
+    assert repo.read_page_beside(S, held[1], side="newer").messages[-1].id == last
+    repo.deactivate_message(S, last)
+    assert [repo.read_page_beside(S, row_id, side="older") for row_id in (last, held[2], ids[5])] == [None] * 3
+
+
 def test_resolve_active_row_id_follows_a_compaction_clone(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

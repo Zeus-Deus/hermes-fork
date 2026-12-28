@@ -857,15 +857,24 @@ describe('a history window that continues from its own rows', () => {
     expect(beforePrepend).not.toHaveBeenCalled()
   })
 
-  it('returns to the live chat when the row it continues from was taken back', async () => {
-    let gone = false
-    serve(() => gone)
+  it('keeps the rows on screen and stops asking when the row it continues from was taken back', async () => {
+    const api = serve(() => true)
     const mounted = mount('stored-gone')
-    gone = true
     await act(async () => void (await mounted.window.revealRow(1000, new AbortController().signal)))
-    expect(mounted.window.isHistorical).toBe(true)
+    const shown = mounted.window.currentMessages
+
+    for (const grow of [mounted.window.expandNewerWindow, mounted.window.expandWindow]) {
+      await act(async () => expect(await grow()).toBe(false))
+      expect(mounted.window.isHistorical).toBe(true)
+      expect(mounted.window.currentMessages).toBe(shown)
+    }
+
+    // With nothing newer on offer, the next scroll down at the end goes back to the live chat.
+    expect(mounted.window.newerAvailable).toBe(false)
+    expect(mounted.window.olderAvailable).toBe(false)
+    const asked = api.mock.calls.length
     await act(async () => expect(await mounted.window.expandNewerWindow()).toBe(false))
-    expect(mounted.window.isHistorical).toBe(false)
+    expect(api).toHaveBeenCalledTimes(asked)
   })
 })
 

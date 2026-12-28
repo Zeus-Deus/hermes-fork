@@ -157,6 +157,68 @@ describe('useTranscriptEdgePaging', () => {
     unmount()
   })
 
+  it.each([
+    ['succeeds', () => Promise.resolve(true)],
+    ['fails', () => Promise.reject(new Error('offline'))],
+    ['is replaced', () => Promise.resolve(false)]
+  ])('fills the window of a second jump by itself once the read it interrupted %s', async (_case, ending) => {
+    const el = document.createElement('div')
+    let height = 5000
+    Object.defineProperties(el, { clientHeight: { value: 500 }, scrollHeight: { get: () => height } })
+    let endOldRead!: () => void
+
+    const expandNewerWindow = vi.fn(async () => {
+      height = 1200
+
+      return true
+    })
+
+    expandNewerWindow.mockImplementationOnce(() => new Promise(resolve => (endOldRead = () => resolve(ending()))))
+
+    const shared = {
+      cancelRestoreRef: { current: null },
+      expandNewerWindow,
+      hiddenCount: 0,
+      isAtBottom: false,
+      isHistorical: true,
+      loadSettledRef: { current: true },
+      newerAvailable: true,
+      olderAvailable: true,
+      onNewerRequested: vi.fn(),
+      paneVisible: true,
+      requestToLatest: vi.fn(),
+      restoreFromBottomRef: { current: null },
+      scrollRef: { current: el },
+      sessionKey: 'jumps',
+      showEarlier: vi.fn(),
+      stopScroll: vi.fn()
+    }
+
+    const { result, unmount } = renderHook(() => useTranscriptEdgePaging(shared))
+
+    const frames = async () => {
+      for (let frame = 0; frame < 10; frame += 1) {
+        await act(async () => {
+          await new Promise(resolve => window.setTimeout(resolve, 20))
+        })
+      }
+    }
+
+    await act(async () => result.current.onClick())
+    el.dataset.timelineJumping = 'true'
+    height = 500
+    await frames()
+    delete el.dataset.timelineJumping
+    await frames()
+    expect(expandNewerWindow).toHaveBeenCalledTimes(1)
+
+    await act(async () => endOldRead())
+    await frames()
+    expect(expandNewerWindow).toHaveBeenCalledTimes(2)
+    expect(result.current.loading).toBe(false)
+    unmount()
+  })
+
   it('lets newer rows land only while no earlier rows are being held in place', async () => {
     const el = document.createElement('div')
     Object.defineProperties(el, { clientHeight: { value: 500 }, scrollHeight: { value: 5000 } })

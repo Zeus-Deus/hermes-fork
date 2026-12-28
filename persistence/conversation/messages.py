@@ -1395,7 +1395,7 @@ class MessageRepository(Protocol):
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
     ) -> Optional[PromptPage]:
-        """At most ``limit`` display rows directly before (``older``) or after (``newer``) the displayed row ``row_id``, oldest first and without a position; ``None`` when that row is no longer displayed. ``row_id`` answers the row asked about."""
+        """At most ``limit`` display rows directly before (``older``) or after (``newer``) the displayed row ``row_id``, oldest first and without a position. A row whose message is now displayed by one other copy (a compaction stored it again) stands for that copy; ``None`` when the message is no longer displayed, or by several copies. ``row_id`` answers the row asked about."""
         ...
 
     def read_display_message(

@@ -157,6 +157,8 @@ export function useTranscriptEdgePaging({
   onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
+  // The read a jump found under way. It can belong to the window the jump replaces, and holds up the new one's fill.
+  const overtakenRef = useRef<object | null>(null)
   const pendingEdgeRef = useRef<{ pending: boolean }>({ pending: false })
   const unseenPagesRef = useRef(0)
   // Content height when the reader last asked for newer rows; null when no request is waiting to show something.
@@ -199,7 +201,6 @@ export function useTranscriptEdgePaging({
       if (newerRequestRef.current === request && applied !== false) {
         stopScroll()
         landed = true
-        setNewerLanded(count => count + 1)
       }
     } catch {
       // The explicit Show newer button remains the retry path.
@@ -207,8 +208,10 @@ export function useTranscriptEdgePaging({
       if (newerRequestRef.current === request) {
         newerRequestRef.current = null
 
-        // A landed page leaves it to fillShortWindow, which knows whether another one follows.
-        if (!landed) {
+        // A landed page, or a read a jump overtook, leaves it to fillShortWindow, which knows whether another follows.
+        if (landed || overtakenRef.current === request) {
+          setNewerLanded(count => count + 1)
+        } else {
           setReadingNewer(false)
         }
       }
@@ -270,6 +273,7 @@ export function useTranscriptEdgePaging({
   const forgetNewerRequest = useCallback(() => {
     unseenPagesRef.current = 0
     askedAtHeightRef.current = null
+    overtakenRef.current = newerRequestRef.current
   }, [])
 
   useEffect(() => {

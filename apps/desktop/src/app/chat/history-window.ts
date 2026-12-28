@@ -383,16 +383,19 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
 
         return next.rows.length > 0
       } catch (error) {
-        // The row was taken back while on screen: nothing continues from it, the live chat does. Any other failure
-        // leaves the window as it is, and the next request tries again.
-        if (rowGone(error) && target()) {
-          returnToLatest()
+        // The row was taken back while on screen, so nothing can be read on from it. The rows shown stay where they
+        // are and that side stops asking: from the end, the next scroll down returns to the live chat. Any other
+        // failure leaves the window as it is, and the next request tries again.
+        const page = rowGone(error) ? target() : null
+
+        if (page) {
+          show(owner, { ...page, [side === 'older' ? 'olderAvailable' : 'newerAvailable']: false })
         }
 
         return false
       }
     },
-    [readAhead, reader, returnToLatest, show]
+    [readAhead, reader, show]
   )
 
   const revealRow = useCallback(

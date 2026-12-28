@@ -406,6 +406,16 @@ class MessageReadsMixin(MessageBase):
             extra_whole_tool_names=extra_whole_tool_names,
         )
 
+    @staticmethod
+    def _standing_for(pairs: Sequence[tuple[str, _StoredRow]], shown: Sequence[_StoredRow], row_id: int) -> Optional[int]:
+        """The index in ``shown`` of the row that stands for ``row_id``'s message: the row itself, else the only one stored under its uid, a copy or the summary that took it in. None when it is not shown, its newest copy was undone, or several rows show it."""
+        uid = next((row.message.message_uid for _sid, row in pairs if row.id == row_id), None)
+        copies = {row.id: row.visibility for _sid, row in pairs if row.id == row_id or (uid and row.message.message_uid == uid)}
+        undone = bool(copies) and copies[max(copies)] is RowVisibility.REWOUND
+        same = [(at, row) for at, row in enumerate(shown) if row.id in copies and (row.visibility is RowVisibility.ACTIVE or not undone)]
+        found = [at for at, row in same if row.id == row_id] or [at for at, _row in same]
+        return found[0] if len(found) == 1 else None
+
     def read_page_beside(
         self,
         session_id: SessionId,
@@ -416,8 +426,9 @@ class MessageReadsMixin(MessageBase):
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
     ) -> Optional[PromptPage]:
-        slots = display_slots(self._pairs(self._backend.scope, [str(session_id)]))
-        at = next((i for i, (_slot, (_sid, row)) in enumerate(slots) if row.id == int(row_id)), None)
+        pairs = self._pairs(self._backend.scope, [str(session_id)])
+        slots = display_slots(pairs)
+        at = self._standing_for(pairs, [row for _slot, (_sid, row) in slots], int(row_id))
         if at is None:
             return None
         start, stop = (max(0, at - limit), at) if side == "older" else (at + 1, at + 1 + limit)

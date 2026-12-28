@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from persistence.conversation.messages import NewMessage
+from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import transcript_rows
@@ -580,6 +580,40 @@ def test_pages_beside_a_row_cross_a_rotated_lineage(timeline_store):
     for at, row_id in enumerate(ids):
         assert _walk(client, "timeline-tip", row_id, "older", 2) == ids[:at]
         assert _walk(client, "timeline-tip", row_id, "newer", 2) == ids[at + 1:]
+
+
+@pytest.mark.parametrize("read", ["keyset", "projection", "continued"])
+def test_pages_beside_a_carried_row_go_on_when_the_next_compaction_replaces_it(timeline_store, read):
+    """A window can end on a copy one compaction stored and the next one put away: another row shows the message now, and
+    the pages go on from there. Taken back, the message has no place to go on from."""
+    db, client, _ = timeline_store
+    sid = "timeline-root"
+    _append_batch(db, sid, [*_turn("A", 1), *_turn("B", 3), *_turn("C", 5)])
+    if read == "continued":
+        _rotate(db, sid, "timeline-tip", [*_turn("B", 3), *_turn("C", 5)])
+        sid = "timeline-tip"
+    held = []
+    for count, at in ((3, 20), (1, 30)):
+        tail = transcript_rows(db, sid)[-count:]
+        _compact(db, sid, [{"role": "user", "content": "[CONTEXT COMPACTION] summary", "_compressed_summary": True, "timestamp": at},
+                           *({**row, "timestamp": at + n} for n, row in enumerate(tail, 1))])
+        held = held or transcript_rows(db, sid)[-count:]
+    if read == "projection":  # the walk that finds merged rows has not finished: the keyset reads stand back
+        _write_sql(db, "UPDATE message_rare_rows SET id = 9 WHERE session_id = ''")
+    listed = db.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True))
+    shown, uids = [row.id for row in listed], [row.message_uid for row in listed]
+    assert len(held) == 3 and not {row["id"] for row in held} & set(shown)
+    for row in held:
+        at = max(n for n, uid in enumerate(uids) if uid == row["message_uid"])
+        for side, beside in (("older", shown[:at]), ("newer", shown[at + 1:])):
+            page = db.messages.read_page_beside(sid, row["id"], side=side)
+            assert page is not None and [entry.id for entry in page.messages] == beside
+            _beside(client, sid, row["id"], side, 5)
+    last = transcript_rows(db, sid)[-1]["id"]
+    db.messages.deactivate_message(sid, last)
+    for row_id in (last, held[-1]["id"]):
+        response = client.get(f"/api/sessions/{sid}/messages/around", params={"row_id": row_id, "side": "older"})
+        assert response.status_code == 404
 
 
 def test_history_pages_leave_out_encrypted_reasoning(timeline_store):
